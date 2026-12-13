@@ -1,9 +1,12 @@
 import { LIGHTROOM_VERSION as V1_LR, TEMPLATE_VERSION as V1, renderV1 } from "./templates/v1.ts";
+import { LIGHTROOM_VERSION as V2_LR, TEMPLATE_VERSION as V2, renderV2 } from "./templates/v2.ts";
 
-export const CURRENT_TEMPLATE = V1;
+export const CURRENT_TEMPLATE = V2;
 
-const TEMPLATES: Record<string, { lightroomVersion: string; render: typeof renderV1 }> = {
+type Render = (o: { name: string; uuid: string; values: Record<string, number> }) => string;
+const TEMPLATES: Record<string, { lightroomVersion: string; render: Render }> = {
   [V1]: { lightroomVersion: V1_LR, render: renderV1 },
+  [V2]: { lightroomVersion: V2_LR, render: renderV2 as Render },
 };
 
 export function buildXmp(name: string, values: Record<string, number>, version = CURRENT_TEMPLATE) {

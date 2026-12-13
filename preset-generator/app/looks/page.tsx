@@ -1,20 +1,9 @@
 import Link from "next/link";
 import DeleteButton from "@/components/DeleteButton";
-import { quantile } from "@/lib/analysis/color";
 import { createClient } from "@/lib/supabase/server";
-import { formatDate, type LookRow } from "@/lib/db";
+import { formatDate, isV2Look, type LookRow } from "@/lib/db";
 
-function Swatch({ stats }: { stats: LookRow["reference_stats"] }) {
-  const z = stats.zones;
-  const css = (c: { r: number; g: number; b: number }) => `rgb(${c.r * 255} ${c.g * 255} ${c.b * 255})`;
-  return (
-    <div className="flex h-8 w-24 overflow-hidden rounded-md border border-line" aria-hidden>
-      <div className="flex-1" style={{ background: css(z.shadows) }} />
-      <div className="flex-1" style={{ background: css(z.mids) }} />
-      <div className="flex-1" style={{ background: css(z.highlights) }} />
-    </div>
-  );
-}
+const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 export default async function LooksPage() {
   const supabase = await createClient();
@@ -24,25 +13,36 @@ export default async function LooksPage() {
   return (
     <div>
       <h1 className="text-2xl font-semibold">Looks</h1>
-      <p className="mt-1 text-sm text-muted">Each look holds the numbers measured from its reference photos. The photos themselves were never stored.</p>
+      <p className="mt-1 text-sm text-muted">Each look is five numbers measured from one reference photo. The photo itself was never uploaded.</p>
       {looks.length === 0 ? (
-        <p className="mt-8 text-sm">No looks yet. <Link href="/generate" className="underline">Make one from reference photos.</Link></p>
+        <p className="mt-8 text-sm">No looks yet. A look is saved when you download a preset. <Link href="/generate" className="underline">Make one.</Link></p>
       ) : (
-        <ul className="mt-6 divide-y divide-line rounded-2xl bg-white shadow-sm">
-          {looks.map((l) => (
-            <li key={l.id} className="flex flex-wrap items-center gap-4 p-4">
-              <Swatch stats={l.reference_stats} />
-              <div className="min-w-0 flex-1">
-                <div className="font-medium">{l.name}</div>
-                <div className="text-sm text-muted">
-                  {l.reference_stats.imageCount} reference photo{l.reference_stats.imageCount === 1 ? "" : "s"} · middle brightness{" "}
-                  {Math.round(quantile(l.reference_stats.lumHist, 0.5) * 100)}% · {formatDate(l.created_at)}
+        <ul className="mt-6 divide-y divide-line rounded-2xl bg-white">
+          {looks.map((l) => {
+            const s = l.reference_stats;
+            return (
+              <li key={l.id} className="flex flex-wrap items-center gap-4 p-4">
+                {isV2Look(s) ? (
+                  <div className="flex h-8 w-24 overflow-hidden rounded-md border border-line" aria-hidden>
+                    {[s.reference.p5, s.reference.p50, s.reference.p95].map((v, i) => (
+                      <div key={i} className="flex-1" style={{ background: `rgb(${v * 255} ${v * 255} ${v * 255})` }} />
+                    ))}
+                  </div>
+                ) : <div className="h-8 w-24 rounded-md bg-ground" aria-hidden />}
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">{l.name}</div>
+                  <div className="text-sm text-muted">
+                    {isV2Look(s)
+                      ? `Darks ${pct(s.reference.p5)} · middle ${pct(s.reference.p50)} · brights ${pct(s.reference.p95)} · colour ${pct(s.reference.saturation)}`
+                      : "Made with an earlier version. Drop the reference photo in again to reuse it."}
+                    {" · "}{formatDate(l.created_at)}
+                  </div>
                 </div>
-              </div>
-              <Link href={`/generate?look=${l.id}`} className="rounded-lg bg-ink px-3 py-1.5 text-sm text-white">Use</Link>
-              <DeleteButton table="looks" id={l.id} confirmText={`Delete the look "${l.name}"? Its past generations stay in history.`} />
-            </li>
-          ))}
+                {isV2Look(s) && <Link href={`/generate?look=${l.id}`} className="rounded-lg bg-ink px-3 py-1.5 text-sm text-white">Use</Link>}
+                <DeleteButton table="looks" id={l.id} confirmText={`Delete the look "${l.name}"? Its past presets stay in history.`} />
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

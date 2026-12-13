@@ -7,8 +7,9 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test lib/analysis/*.test.ts",
-    "check-setup": "node scripts/check-setup.mjs"
+    "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
+    "check-setup": "node scripts/check-setup.mjs",
+    "test:e2e": "node test/e2e/browser.cjs"
   },
   "engines": {
     "node": ">=20"
@@ -25,11 +26,15 @@
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^26.6.12",
+    "@types/pngjs": "^6.0.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "jpeg-js": "^0.4.4",
+    "pngjs": "^7.0.0",
     "postcss": "^8.5.35",
     "supabase": "^3.6.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3"
-  }
+  },
+  "type": "module"
 }

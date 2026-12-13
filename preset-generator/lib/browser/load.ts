@@ -1,13 +1,14 @@
 "use client";
-// Reads photos in the browser. Nothing here sends pixels anywhere.
+// Reads photos in the browser. Nothing here sends pixels anywhere: files are decoded with
+// createImageBitmap, drawn to an off-screen canvas, measured and dropped.
 import exifr from "exifr";
-import type { CameraInfo } from "@/lib/analysis/types";
 
 export const ACCEPT = "image/jpeg,image/png,image/webp,image/avif";
 export const MEASURE_SIZE = 512;
 export const PREVIEW_SIZE = 1200;
 
 export type Pixels = { data: Uint8ClampedArray; width: number; height: number };
+export type Camera = { make?: string; model?: string; iso?: number; fNumber?: number; exposureTime?: number; focalLength?: number };
 
 /** EXIF numbers can arrive as a number, a [numerator, denominator] pair or a string. */
 function num(v: unknown): number | undefined {
@@ -16,23 +17,22 @@ function num(v: unknown): number | undefined {
   return typeof n === "number" && Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
-export async function readCamera(file: File): Promise<CameraInfo> {
+/** Reads camera data with exifr. A file with none returns {}. Only used on the page, never stored. */
+export async function readCamera(file: File): Promise<Camera> {
   try {
-    const t = await exifr.parse(file, ["Make", "Model", "LensModel", "ISO", "ExposureTime", "FNumber", "FocalLength"]);
+    const t = await exifr.parse(file, ["Make", "Model", "ISO", "ExposureTime", "FNumber", "FocalLength"]);
     if (!t) return {};
+    const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
     return {
-      make: t.Make?.trim(),
-      model: t.Model?.trim(),
-      lens: t.LensModel?.trim(),
-      iso: num(t.ISO),
-      exposureTime: num(t.ExposureTime),
-      fNumber: num(t.FNumber),
-      focalLength: num(t.FocalLength),
+      make: text(t.Make), model: text(t.Model), iso: num(t.ISO),
+      exposureTime: num(t.ExposureTime), fNumber: num(t.FNumber), focalLength: num(t.FocalLength),
     };
   } catch {
     return {};
   }
 }
+
+export const NO_CAMERA_WARNING = "Phone or edited JPEG: results will be rougher";
 
 /** Decodes a photo and draws it no larger than `maxSide` on its long edge. */
 export async function readPixels(file: File, maxSide: number): Promise<Pixels> {
@@ -50,7 +50,7 @@ export async function readPixels(file: File, maxSide: number): Promise<Pixels> {
   return { data: ctx.getImageData(0, 0, width, height).data, width, height };
 }
 
-export function cameraLine(c: CameraInfo) {
+export function cameraLine(c: Camera) {
   const parts: string[] = [];
   const body = [c.make, c.model].filter(Boolean).join(" ").replace(/^(\w+) \1 /i, "$1 ");
   if (body) parts.push(body);

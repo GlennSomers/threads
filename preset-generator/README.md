@@ -6,12 +6,13 @@ Photos are read in the browser and never uploaded. Only the numbers measured fro
 
 ## How it works
 
-1. **Measure** (`lib/analysis/measure.ts`). Each photo is drawn to a canvas at 512px and measured: a brightness histogram, a saturation histogram, average colour per Lightroom HSL band, shadow/midtone/highlight colour, edge vs centre brightness, and local contrast. Camera data comes from `exifr`.
-2. **Fit** (`lib/analysis/derive.ts`). A small search finds the tone sliders (Exposure, Contrast, Highlights, Shadows, Whites, Blacks) that move the shoot's brightness percentiles onto the reference's. Saturation and Vibrance are fitted the same way. HSL, Clarity, shadow and highlight colour grading, and vignette come from the gaps left after that.
-3. **Preview** (`lib/analysis/render.ts`). The before and after uses the same model as the fit (`lib/analysis/model.ts`), so it shows what the numbers do. It approximates Lightroom. It is not Adobe's rendering.
-4. **Preset** (`lib/xmp/`). The file comes from a versioned template (`templates/v1.ts`). Never edit a shipped template: add `v2`. Old generations rebuild with the template recorded in `xmps.lightroom_version`.
+1. **Measure** (`lib/preset/measure.ts`). Each photo is drawn to a canvas at 512px and measured. Five numbers are kept: luminance at the 5th, 50th and 95th percentiles, the spread of luminance (standard deviation) as contrast, and mean saturation. The pixels are dropped. The selects (3 to 8) are averaged into one shoot profile. Camera data is read with `exifr`. A file with no camera make gets a warning, not a rejection.
+2. **Map** (`lib/preset/sliders.ts`). One documented file holds every formula and clamp. It turns the gap between the reference and the shoot into Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation. White balance and tint are left alone: they belong to each photo.
+3. **Preview** (`lib/preset/adjust.ts`). The before and after runs the same model functions over the canvas. It's an approximation, Lightroom's own engine will differ.
+4. **Explain** (`lib/preset/explain.ts`). One plain-English line per slider, e.g. "Shadows +18: lifts the dark areas a little". Each slider can be switched off, which leaves it out of the file.
+5. **Preset** (`lib/xmp/templates/v2.ts`). A versioned template for Lightroom Classic 13 or later (Camera Raw 16, process version 2012), using the standard Camera Raw names. Never edit a shipped template: add the next version. `v1` stays so older history entries can be rebuilt.
 
-White balance and tint are never touched. Shadow and highlight colour is measured against the midtones, so a whole-image colour cast doesn't leak in.
+No image leaves the browser. The only things sent to Supabase are the five numbers per photo, the slider values and the `.xmp` text.
 
 ## Setup
 
@@ -32,12 +33,20 @@ Needs Docker. `npx supabase start -x studio,realtime,edge-runtime,logflare,vecto
 
 New project from this repo, Root Directory `preset-generator`, framework Next.js. Add the three env vars. `vercel.json` skips builds when nothing in this folder changed.
 
-## Scripts
+## Tests
 
-- `npm run dev`, `npm run build`, `npm start`
-- `npm test`: unit tests for the fit, renderer and template (Node 22+)
-- `npm run typecheck`
-- `npm run check-setup`
+- `npm test`: unit tests for measuring and mapping, run on the fixture images in `test/fixtures/` (rebuild them with `python3 test/fixtures/make-fixtures.py`). Node 22+.
+- `npm run test:e2e`: browser test. Needs local Supabase running and `npm run dev`. Signs in with a magic link from the local inbox, checks the empty state, makes a preset from `test/fixtures/sample/` (one reference, three selects), checks every value in the panel matches the `.xmp`, checks the no-camera warning, and records every network request to confirm none carries an image.
+- `npm run typecheck`, `npm run check-setup`
+
+## Check it in Lightroom Classic
+
+`test/fixtures/sample/sample-preset.xmp` is the preset the sample shoot produces. To check a file:
+
+1. Lightroom Classic 13 or later, Develop module.
+2. Presets panel, the + button, Import Presets. Pick the `.xmp`.
+3. It appears under the group "Preset Generator". Click it on any photo.
+4. In the Basic panel, compare each slider with the panel in the app. For the sample file: Exposure +1.16, Contrast -26, Highlights -9, Shadows 0, Whites -14, Blacks 0, Vibrance -48, Saturation -25. Temp and Tint shouldn't move.
 
 ## Not in this MVP
 
