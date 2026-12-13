@@ -264,10 +264,12 @@ export function invertTone(v: number, s: Sliders) {
 }
 
 /**
- * At saturation 100, a grey fully inside a wheel's zone takes on a tint of GRADE_STRENGTH
- * (a fifth of the scale). This is the model's guess at Lightroom's wheels. Lightroom's engine differs.
+ * At saturation 100, a grey fully inside a wheel's zone takes on a tint of GRADE_STRENGTH.
+ * 0.4 is fitted to one real Lightroom result (a phone photo with a measured preset applied):
+ * Lightroom's wheels moved the tint about twice as far as the first guess of 0.2.
+ * Lightroom's engine still differs, so this is a stand-in, not a match.
  */
-export const GRADE_STRENGTH = 0.2;
+export const GRADE_STRENGTH = 0.4;
 /** Saturation never goes above this. Past it a grade turns garish, and the model is least sure. */
 export const GRADE_MAX_SAT = 50;
 /** Below this the tint is measuring noise or scene, so the wheel is left at 0. */
@@ -287,8 +289,6 @@ export function gradeTint(v: number, g: Grade): Tint {
   return { x, y };
 }
 
-/** Saturation and Vibrance scale every tint. The scale is read at the shoot's mean saturation. */
-const tintScale = (shoot: Profile, s: Sliders) => (shoot.saturation > 0.02 ? satCurve(shoot.saturation, s) / shoot.saturation : 1);
 
 /** Solves a 3x3 system a * out = b (Gaussian elimination, the matrix is well conditioned). */
 function solve3(a: number[][], b: number[]) {
@@ -311,18 +311,19 @@ function solve3(a: number[][], b: number[]) {
 /**
  * Where the model says the shoot's tint lands at each zone's centre tone, with these sliders
  * and this grade. The tone sliders move pixels between levels, so the tint at output tone c
- * is the shoot's tint at the input tone that lands on c (invertTone), scaled by Saturation and
- * Vibrance, plus the grade. null for a zone with too few pixels to say.
+ * is the shoot's tint at the input tone that lands on c (invertTone), plus the grade.
+ * Saturation and Vibrance are taken to leave the tint where it is: Lightroom's Vibrance spares
+ * warm tones, and assuming they scale it made the grade pick the opposite colour to fight it.
+ * null for a zone with too few pixels to say.
  */
 export function predictCast(shoot: Profile, s: Sliders, g: Grade): Record<Zone, Tint | null> | undefined {
   if (!shoot.cast) return undefined;
-  const k = tintScale(shoot, s);
   const out = {} as Record<Zone, Tint | null>;
   for (const z of ZONES) {
     const c = ZONE_CENTRE[z];
     const t = castAt(shoot.cast, invertTone(c, s));
     const add = gradeTint(c, g);
-    out[z] = t && { x: t.x * k + add.x, y: t.y * k + add.y };
+    out[z] = t && { x: t.x + add.x, y: t.y + add.y };
   }
   return out;
 }
@@ -332,7 +333,7 @@ export function predictCast(shoot: Profile, s: Sliders, g: Grade): Record<Zone, 
  * either was measured before colour was (no `cast`), so there is nothing to compare.
  *
  * 1. At each zone's centre tone, the tint still needed = the reference's tint there minus where
- *    the shoot's tint lands with the tone and saturation sliders (predictCast with no grade).
+ *    the shoot's tint lands with the tone sliders (predictCast with no grade).
  *    A zone with too few pixels in either photo needs 0.
  * 2. The zones overlap, so the three wheels are solved together: at each centre tone, the sum
  *    of every wheel's tint (weighted by ZONE_WEIGHT) must equal the tint needed there.

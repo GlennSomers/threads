@@ -256,7 +256,7 @@ export default function GenerateClient({ looks: initialLooks, initialLookId }: {
             <li>A finished edit whose look you want, exported as a JPEG at full size, not a screenshot.</li>
             <li>Similar light to your shoot. A sunny reference won&apos;t map well onto an overcast shoot.</li>
             <li>A similar scene: portrait for portraits, landscape for landscapes.</li>
-            <li>Colour, not black and white, and no heavy crop or borders.</li>
+            <li>Colour, not black and white, and no heavy crop. A plain white or black border is trimmed off before measuring.</li>
           </ul>
           <h2 className="mt-4 font-semibold">And for the selects</h2>
           <p className="mt-1">Three to eight unedited photos from one shoot, typical of the set. Straight-out-of-camera JPEGs or neutral exports.</p>

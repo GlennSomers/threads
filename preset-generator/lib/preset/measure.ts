@@ -26,6 +26,53 @@ function percentile(hist: Uint32Array, total: number, q: number) {
   return 1;
 }
 
+// A frame row or column is flat (every channel within FLAT of its mean), near pure white or
+// near pure black, and the same colour as the outermost line of its side (within SAME).
+const FLAT = 6 / 255;
+const SAME = 0.75 / 255;
+const FRAME_LIGHT = 0.95, FRAME_DARK = 0.03;
+// Never trim more than this share of the width or height from one side.
+const MAX_TRIM = 0.2;
+
+/**
+ * Finds a white or black frame around the photo (an export border, or letterbox bars in a
+ * screenshot) so it isn't measured as part of the picture. Returns the box inside it.
+ * A frame counts as huge, perfectly grey highlights (or blacks): it pushes Highlights and
+ * Whites and hides the photo's real tint.
+ */
+export function innerBox(data: Uint8ClampedArray | Uint8Array, width: number, height: number) {
+  const lineColour = (x0: number, y0: number, dx: number, dy: number, n: number) => {
+    let r = 0, g = 0, b = 0;
+    for (let i = 0; i < n; i++) {
+      const k = ((y0 + i * dy) * width + (x0 + i * dx)) * 4;
+      r += data[k]; g += data[k + 1]; b += data[k + 2];
+    }
+    r /= n * 255; g /= n * 255; b /= n * 255;
+    return [r, g, b];
+  };
+  // Is this line part of a frame whose outermost line has colour `edge`?
+  const isFrame = (x0: number, y0: number, dx: number, dy: number, n: number, edge: number[]) => {
+    const [r, g, b] = lineColour(x0, y0, dx, dy, n);
+    if (Math.abs(r - edge[0]) > SAME || Math.abs(g - edge[1]) > SAME || Math.abs(b - edge[2]) > SAME) return false;
+    const light = Math.min(r, g, b) > FRAME_LIGHT, dark = Math.max(r, g, b) < FRAME_DARK;
+    if (!light && !dark) return false;
+    for (let i = 0; i < n; i++) {
+      const k = ((y0 + i * dy) * width + (x0 + i * dx)) * 4;
+      if (Math.abs(data[k] / 255 - r) > FLAT || Math.abs(data[k + 1] / 255 - g) > FLAT || Math.abs(data[k + 2] / 255 - b) > FLAT) return false;
+    }
+    return true;
+  };
+  const maxX = Math.floor(width * MAX_TRIM), maxY = Math.floor(height * MAX_TRIM);
+  let top = 0, bottom = height, left = 0, right = width;
+  const topEdge = lineColour(0, 0, 1, 0, width), bottomEdge = lineColour(0, height - 1, 1, 0, width);
+  while (top < maxY && isFrame(0, top, 1, 0, width, topEdge)) top++;
+  while (height - bottom < maxY && isFrame(0, bottom - 1, 1, 0, width, bottomEdge)) bottom--;
+  const leftEdge = lineColour(0, top, 0, 1, bottom - top), rightEdge = lineColour(width - 1, top, 0, 1, bottom - top);
+  while (left < maxX && isFrame(left, top, 0, 1, bottom - top, leftEdge)) left++;
+  while (width - right < maxX && isFrame(right - 1, top, 0, 1, bottom - top, rightEdge)) right--;
+  return { left, top, right, bottom };
+}
+
 /**
  * Measures one photo from its RGBA bytes (canvas getImageData). Returns five numbers and the
  * average tint at ten brightness levels. The 1024-bin histogram used for the percentiles
@@ -33,15 +80,19 @@ function percentile(hist: Uint32Array, total: number, q: number) {
  *
  * Tint at a level: the average tint (see chroma() in sliders.ts) of every pixel whose
  * luminance falls in it. Near-black pixels are skipped, as for saturation.
+ * A white or black frame around the photo is left out (innerBox).
  */
 export function measure(data: Uint8ClampedArray | Uint8Array, width: number, height: number): Profile {
-  const n = width * height;
-  if (n === 0) throw new Error("Empty image");
+  if (width * height === 0) throw new Error("Empty image");
+  const box = innerBox(data, width, height);
+  const n = (box.right - box.left) * (box.bottom - box.top);
   const hist = new Uint32Array(1024);
   let sum = 0, sumSq = 0, satSum = 0, satN = 0;
   const cn = new Array(TINT_BINS).fill(0), cx = new Array(TINT_BINS).fill(0), cy = new Array(TINT_BINS).fill(0);
+  const boxW = box.right - box.left;
   for (let i = 0; i < n; i++) {
-    const r = data[i * 4] / 255, g = data[i * 4 + 1] / 255, b = data[i * 4 + 2] / 255;
+    const k = ((box.top + Math.floor(i / boxW)) * width + box.left + (i % boxW)) * 4;
+    const r = data[k] / 255, g = data[k + 1] / 255, b = data[k + 2] / 255;
     const y = luma(r, g, b);
     hist[Math.min(1023, Math.floor(y * 1024))]++;
     sum += y;
