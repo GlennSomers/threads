@@ -1,4 +1,4 @@
-import { SLIDER_KEYS, type SliderKey, type Sliders } from "./types.ts";
+import { SLIDER_KEYS, ZONES, type Grade, type SliderKey, type Sliders, type Zone } from "./types.ts";
 
 export const LABELS: Record<SliderKey, string> = {
   Exposure2012: "Exposure",
@@ -56,4 +56,47 @@ export function panelRows(s: Sliders): PanelRow[] {
     const unit = key === "Exposure2012" && v !== 0 ? " stops" : "";
     return { key, label: LABELS[key], value: v, display: display + unit, text: `${LABELS[key]} ${display}${unit}: ${what}` };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Color Grading
+// ---------------------------------------------------------------------------
+
+export const ZONE_LABELS: Record<Zone, string> = { shadows: "Shadows colour", midtones: "Midtones colour", highlights: "Highlights colour" };
+const ZONE_AREA: Record<Zone, string> = { shadows: "the dark areas", midtones: "the middle tones", highlights: "the bright areas" };
+
+/** A plain name for a hue on Lightroom's wheel. */
+export function hueName(hue: number) {
+  const h = ((hue % 360) + 360) % 360;
+  const names: [number, string][] = [
+    [15, "red"], [45, "orange"], [70, "yellow"], [150, "green"], [200, "teal"],
+    [255, "blue"], [290, "purple"], [340, "magenta"], [360, "red"],
+  ];
+  return names.find(([end]) => h < end)![1];
+}
+
+/** Lightroom shows Color Grading as hue and saturation: "Hue 32, Sat 14". */
+export const formatGrade = (g: { hue: number; sat: number }) => (g.sat ? `Hue ${g.hue}, Sat ${g.sat}` : "Sat 0");
+
+export type GradeRow = { key: Zone; label: string; display: string; text: string; hue: number; sat: number };
+
+/** One row per wheel: "Highlights colour Hue 32, Sat 14: tints the bright areas orange a little". */
+export function gradeRows(g: Grade): GradeRow[] {
+  return ZONES.map((z) => {
+    const { hue, sat } = g[z];
+    const what = sat === 0
+      ? "no change, the shoot's colour already matches here"
+      : [`tints ${ZONE_AREA[z]} ${hueName(hue)}`, sat < 15 ? "a little" : sat < 35 ? "" : "a lot"].filter(Boolean).join(" ");
+    const display = formatGrade(g[z]);
+    return { key: z, label: ZONE_LABELS[z], display, text: `${ZONE_LABELS[z]} ${display}: ${what}`, hue, sat };
+  });
+}
+
+/** A measured tint in words, for the numbers table: "orange 3%", "neutral", or "n/a" where too few pixels sit at that tone. */
+export function castText(c: { x: number; y: number } | null) {
+  if (!c) return "n/a";
+  const len = Math.hypot(c.x, c.y);
+  if (len < 0.005) return "neutral";
+  const hue = ((Math.atan2(c.y, c.x) * 180) / Math.PI + 360) % 360;
+  return `${hueName(hue)} ${Math.max(1, Math.round(len * 100))}%`;
 }

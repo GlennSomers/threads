@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { averageProfiles, measure } from "../lib/preset/measure.ts";
+import { TINT_BINS } from "../lib/preset/types.ts";
 import { loadFixture } from "./load-fixture.ts";
 
 const m = (name: string) => {
@@ -39,8 +40,24 @@ test("half black, half white: widest possible spread", () => {
   near(p.saturation, 0, 1e-6, "saturation (black pixels skipped, white has none)");
 });
 
-test("only the five numbers come back", () => {
-  assert.deepEqual(Object.keys(m("ramp.png")).sort(), ["contrast", "p5", "p50", "p95", "saturation"]);
+test("only the five numbers and the tint by brightness come back", () => {
+  const p = m("ramp.png");
+  assert.deepEqual(Object.keys(p).sort(), ["cast", "contrast", "p5", "p50", "p95", "saturation"]);
+  assert.deepEqual(Object.keys(p.cast!).sort(), ["cover", "x", "y"]);
+  for (const k of ["x", "y", "cover"] as const) assert.equal(p.cast![k].length, TINT_BINS);
+});
+
+test("tint: grey has none, pure red points at hue 0", () => {
+  const grey = m("ramp.png").cast!;
+  for (let i = 0; i < TINT_BINS; i++) {
+    near(grey.x[i], 0, 1e-6, `grey x ${i}`);
+    near(grey.y[i], 0, 1e-6, `grey y ${i}`);
+  }
+  const red = m("red.png").cast!;
+  const i = red.cover.findIndex((c) => c > 0);
+  near(red.cover[i], 1, 1e-6, "every red pixel at one level");
+  near(red.x[i], 200 / 255, 1e-3, "red x");
+  near(red.y[i], 0, 1e-6, "red y");
 });
 
 test("selects average into one shoot profile, each photo counting equally", () => {

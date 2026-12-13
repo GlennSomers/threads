@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { adjust } from "../lib/preset/adjust.ts";
 import { panelRows } from "../lib/preset/explain.ts";
 import { averageProfiles, measure } from "../lib/preset/measure.ts";
-import { CLAMPS, mapSliders, predict } from "../lib/preset/sliders.ts";
-import { SLIDER_KEYS, type Profile, type Sliders } from "../lib/preset/types.ts";
-import { buildXmp } from "../lib/xmp/index.ts";
+import { castAt, CLAMPS, GRADE_MAX_SAT, mapGrade, mapSliders, predict, predictCast, ZONE_CENTRE, zeroGrade } from "../lib/preset/sliders.ts";
+import { gradeRows } from "../lib/preset/explain.ts";
+import { GRADE_CRS, SLIDER_KEYS, ZONES, type Grade, type Profile, type Sliders } from "../lib/preset/types.ts";
+import { buildXmp, presetValues } from "../lib/xmp/index.ts";
 import { loadFixture } from "./load-fixture.ts";
 
 const m = (name: string) => {
@@ -94,11 +95,111 @@ test("sample shoot: every value in the preset file matches the panel", () => {
   assert.doesNotMatch(xml, /Temperature|crs:Tint|WhiteBalance/);
   assert.match(xml, /crs:Version="16\.0"/);
   assert.match(xml, /Sample &amp; test/);
-  assert.match(lightroomVersion, /Lightroom Classic 13\+.*template v2/);
+  assert.match(lightroomVersion, /Lightroom Classic 13\+.*template v3/);
 });
 
 test("a switched-off slider is left out of the file", () => {
   const { xml } = buildXmp("x", { Exposure2012: 0.4, Shadows2012: 20 });
   assert.match(xml, /crs:Exposure2012="\+0\.40"/);
   assert.doesNotMatch(xml, /Contrast2012/);
+});
+
+// ---------------------------------------------------------------------------
+// Color Grading
+// ---------------------------------------------------------------------------
+
+const ZERO: Sliders = { Exposure2012: 0, Contrast2012: 0, Highlights2012: 0, Shadows2012: 0, Whites2012: 0, Blacks2012: 0, Vibrance: 0, Saturation: 0 };
+const hueGap = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
+
+/** The fixture as is, and tinted with a known grade (no tone change), both measured. */
+function tinted(name: string, g: Grade) {
+  const f = loadFixture(name);
+  return {
+    shoot: measure(f.data, f.width, f.height),
+    ref: measure(adjust(new Uint8ClampedArray(f.data), ZERO, g), f.width, f.height),
+  };
+}
+const TEAL_ORANGE: Grade = { shadows: { hue: 195, sat: 30 }, midtones: { hue: 0, sat: 0 }, highlights: { hue: 35, sat: 30 } };
+const WARM_MIDS: Grade = { shadows: { hue: 0, sat: 0 }, midtones: { hue: 40, sat: 20 }, highlights: { hue: 0, sat: 0 } };
+
+test("grade: identical reference and shoot need no colour", () => {
+  const p = m("sample/select-1.jpg");
+  assert.deepEqual(mapGrade(p, p, mapSliders(p, p)), zeroGrade());
+});
+
+test("grade: a look measured before colour was gives no grade, not a guess", () => {
+  const p = m("sample/select-1.jpg");
+  const { cast: _, ...old } = p;
+  assert.equal(mapGrade(old, p, ZERO), null);
+  assert.equal(mapGrade(p, old, ZERO), null);
+});
+
+for (const name of ["ramp.png", "sample/select-1.jpg"]) {
+  for (const [label, known] of [["teal shadows, orange highlights", TEAL_ORANGE], ["warm midtones", WARM_MIDS]] as const) {
+    test(`grade: recovers ${label} put on ${name}`, () => {
+      const { ref, shoot } = tinted(name, known);
+      const s = mapSliders(ref, shoot);
+      const g = mapGrade(ref, shoot, s)!;
+      for (const z of ZONES) {
+        if (known[z].sat === 0) {
+          assert.ok(g[z].sat <= 10, `${z} should stay near 0, got ${JSON.stringify(g[z])}`);
+          continue;
+        }
+        assert.ok(hueGap(g[z].hue, known[z].hue) <= 6, `${z} hue ${g[z].hue}, put on ${known[z].hue}`);
+        // Bright pixels clip at white and lose some tint, so strength may come back lower, never higher.
+        assert.ok(g[z].sat >= known[z].sat * 0.45 && g[z].sat <= known[z].sat * 1.15, `${z} sat ${g[z].sat}, put on ${known[z].sat}`);
+      }
+    });
+  }
+}
+
+test("grade: saturation stays under its cap on a wild reference", () => {
+  const { ref, shoot } = tinted("ramp.png", { shadows: { hue: 120, sat: 100 }, midtones: { hue: 300, sat: 100 }, highlights: { hue: 240, sat: 100 } });
+  const g = mapGrade(ref, shoot, mapSliders(ref, shoot))!;
+  for (const z of ZONES) assert.ok(g[z].sat <= GRADE_MAX_SAT, `${z} ${g[z].sat}`);
+});
+
+test("grade: the preview applies the same model, and moves the tint toward the reference", () => {
+  const { ref, shoot } = tinted("sample/select-1.jpg", TEAL_ORANGE);
+  const s = mapSliders(ref, shoot);
+  const g = mapGrade(ref, shoot, s)!;
+  const f = loadFixture("sample/select-1.jpg");
+  const after = measure(adjust(new Uint8ClampedArray(f.data), s, g), f.width, f.height);
+  const want = predictCast(shoot, s, g)!;
+  for (const z of ZONES) {
+    const c = ZONE_CENTRE[z];
+    const r = castAt(ref.cast!, c), b = castAt(shoot.cast!, c), a = castAt(after.cast!, c), w = want[z];
+    if (!r || !b || !a || !w) continue;
+    const gap = (p: { x: number; y: number }) => Math.hypot(p.x - r.x, p.y - r.y);
+    assert.ok(gap(a) < gap(b), `${z}: tint gap ${gap(b).toFixed(3)} became ${gap(a).toFixed(3)}`);
+    assert.ok(Math.hypot(a.x - w.x, a.y - w.y) < 0.02, `${z}: preview ${JSON.stringify(a)} vs model ${JSON.stringify(w)}`);
+  }
+});
+
+test("grade: panel text reads as plain English", () => {
+  const rows = Object.fromEntries(gradeRows(TEAL_ORANGE).map((r) => [r.key, r.text]));
+  assert.equal(rows.shadows, "Shadows colour Hue 195, Sat 30: tints the dark areas teal");
+  assert.equal(rows.highlights, "Highlights colour Hue 35, Sat 30: tints the bright areas orange");
+  assert.match(rows.midtones, /^Midtones colour Sat 0: no change/);
+});
+
+test("grade: every wheel in the file matches the panel, a switched-off wheel is left out", () => {
+  const { ref, shoot } = tinted("sample/select-1.jpg", TEAL_ORANGE);
+  const s = mapSliders(ref, shoot);
+  const g = mapGrade(ref, shoot, s)!;
+  const { xml } = buildXmp("Graded", presetValues(s, g, new Set()));
+  for (const row of gradeRows(g)) {
+    assert.equal(xml.match(new RegExp(`crs:${GRADE_CRS[row.key].sat}="([^"]+)"`))?.[1], String(row.sat), row.key);
+    assert.equal(xml.match(new RegExp(`crs:${GRADE_CRS[row.key].hue}="([^"]+)"`))?.[1], String(row.sat ? row.hue : 0), row.key);
+  }
+  assert.doesNotMatch(xml, /Temperature|crs:Tint|WhiteBalance|ColorGradeBlending|SplitToningBalance/);
+
+  const { xml: noShadows } = buildXmp("Graded", presetValues(s, g, new Set(["shadows", "Exposure2012"])));
+  assert.doesNotMatch(noShadows, /SplitToningShadow|Exposure2012/);
+  assert.match(noShadows, /SplitToningHighlightHue/);
+});
+
+test("grade: no grade (old look) writes no Color Grading keys", () => {
+  const { xml } = buildXmp("Old look", presetValues(ZERO, null, new Set()));
+  assert.doesNotMatch(xml, /SplitToning|ColorGrade/);
 });

@@ -4,21 +4,22 @@ import Link from "next/link";
 import BeforeAfter from "@/components/BeforeAfter";
 import PresetPanel from "@/components/PresetPanel";
 import { averageProfiles, measure } from "@/lib/preset/measure";
-import { mapSliders, predict } from "@/lib/preset/sliders";
-import { SLIDER_KEYS, type LookProfile, type Profile, type SliderKey, type Sliders } from "@/lib/preset/types";
+import { castText } from "@/lib/preset/explain";
+import { castAt, mapGrade, mapSliders, predict, predictCast, ZONE_CENTRE, zeroGrade } from "@/lib/preset/sliders";
+import { SLIDER_KEYS, ZONES, type Grade, type LookProfile, type Profile, type Sliders } from "@/lib/preset/types";
 import {
   ACCEPT, MEASURE_SIZE, NO_CAMERA_WARNING, PREVIEW_SIZE, cameraLine, readCamera, readPixels,
   type Camera, type Pixels,
 } from "@/lib/browser/load";
-import { isV2Look, type LookRow, type StoredSliders } from "@/lib/db";
+import { isUsableLook, type LookRow, type StoredSliders } from "@/lib/db";
 import { createClient } from "@/lib/supabase/client";
-import { buildXmp, presetFileName } from "@/lib/xmp";
+import { buildXmp, presetFileName, presetValues } from "@/lib/xmp";
 
 const MIN_SELECTS = 3;
 const MAX_SELECTS = 8;
 
 // A photo on the page: the File stays in memory for thumbnails and the preview, and only
-// `profile` (five numbers) is ever saved.
+// `profile` (a few numbers: tones, colour strength, tint) is ever saved.
 type Photo = { id: string; name: string; url: string; file: File; profile: Profile; camera: Camera };
 
 async function readPhoto(file: File): Promise<Photo> {
@@ -88,7 +89,7 @@ const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 export default function GenerateClient({ looks: initialLooks, initialLookId }: { looks: LookRow[]; initialLookId?: string }) {
   const supabase = useMemo(() => createClient(), []);
-  const savedLooks = initialLooks.filter((l) => isV2Look(l.reference_stats));
+  const savedLooks = initialLooks.filter((l) => isUsableLook(l.reference_stats));
   const [lookId, setLookId] = useState(initialLookId && savedLooks.some((l) => l.id === initialLookId) ? initialLookId : "");
   const [reference, setReference] = useState<Photo>();
   const [selects, setSelects] = useState<Photo[]>([]);
@@ -96,8 +97,8 @@ export default function GenerateClient({ looks: initialLooks, initialLookId }: {
   const [previewPx, setPreviewPx] = useState<Pixels>();
   const [busy, setBusy] = useState<"" | "ref" | "selects" | "save">("");
   const [error, setError] = useState("");
-  const [result, setResult] = useState<{ ref: Profile; shoot: ReturnType<typeof averageProfiles>; computed: Sliders }>();
-  const [off, setOff] = useState<Set<SliderKey>>(new Set());
+  const [result, setResult] = useState<{ ref: Profile; shoot: ReturnType<typeof averageProfiles>; computed: Sliders; grade: Grade | null }>();
+  const [off, setOff] = useState<Set<string>>(new Set());
   const [presetName, setPresetName] = useState("");
   const [saved, setSaved] = useState("");
   // The look saved for the current reference photo, so a second download doesn't save it again.
@@ -112,6 +113,9 @@ export default function GenerateClient({ looks: initialLooks, initialLookId }: {
   const active: Sliders | undefined = result
     ? (Object.fromEntries(SLIDER_KEYS.map((k) => [k, off.has(k) ? 0 : result.computed[k]])) as Sliders)
     : undefined;
+  const activeGrade: Grade | null = result?.grade
+    ? (Object.fromEntries(ZONES.map((z) => [z, off.has(z) ? { hue: 0, sat: 0 } : result.grade![z]])) as Grade)
+    : null;
 
   function reset() { setResult(undefined); setOff(new Set()); setSaved(""); }
 
@@ -151,7 +155,8 @@ export default function GenerateClient({ looks: initialLooks, initialLookId }: {
   function workOut() {
     if (!ready || !refProfile) return;
     const shoot = averageProfiles(selects.map((p) => p.profile));
-    setResult({ ref: refProfile, shoot, computed: mapSliders(refProfile, shoot.average) });
+    const computed = mapSliders(refProfile, shoot.average);
+    setResult({ ref: refProfile, shoot, computed, grade: mapGrade(refProfile, shoot.average, computed) });
     setOff(new Set());
     setSaved("");
     if (!presetName) setPresetName(savedLook ? `${savedLook.name} preset` : `${(reference?.name ?? "Look").replace(/\.[^.]+$/, "")} preset`);
@@ -161,7 +166,7 @@ export default function GenerateClient({ looks: initialLooks, initialLookId }: {
     if (!result || !active) return;
     setBusy("save"); setError(""); setSaved("");
     const name = presetName.trim() || "Preset";
-    const values = Object.fromEntries(SLIDER_KEYS.filter((k) => !off.has(k)).map((k) => [k, result.computed[k]])) as Partial<Sliders>;
+    const values = presetValues(result.computed, result.grade, off);
     const { xml, lightroomVersion } = buildXmp(name, values);
     const blob = new Blob([xml], { type: "application/rdf+xml" });
     const a = document.createElement("a");
@@ -173,13 +178,13 @@ export default function GenerateClient({ looks: initialLooks, initialLookId }: {
     // Save the numbers, the sliders and the file. Never a photo.
     let useLookId = savedLook?.id ?? (refLook && refLook.photoId === reference?.id ? refLook.lookId : null);
     if (!useLookId && reference) {
-      const look: LookProfile = { version: 2, reference: reference.profile };
+      const look: LookProfile = { version: reference.profile.cast ? 3 : 2, reference: reference.profile };
       const { data, error } = await supabase.from("looks").insert({ name: reference.name.replace(/\.[^.]+$/, ""), reference_stats: look }).select("id").single();
       if (error) { setError(`Downloaded, but the look wasn't saved: ${error.message}`); setBusy(""); return; }
       useLookId = data.id;
       setRefLook({ photoId: reference.id, lookId: data.id });
     }
-    const sliders: StoredSliders = { modelVersion: 2, computed: result.computed, values, off: [...off], presetName: name };
+    const sliders: StoredSliders = { modelVersion: 3, computed: result.computed, grade: result.grade, values, off: [...off], presetName: name };
     const { data: gen, error: genError } = await supabase
       .from("generations").insert({ look_id: useLookId, shoot_stats: result.shoot, sliders }).select("id").single();
     if (genError) { setError(`Downloaded, but not saved to history: ${genError.message}`); setBusy(""); return; }
@@ -195,14 +200,16 @@ export default function GenerateClient({ looks: initialLooks, initialLookId }: {
   }
 
   const after = result && active ? predict(result.shoot.average, active) : undefined;
+  const afterCast = result && active ? predictCast(result.shoot.average, active, activeGrade ?? zeroGrade()) : undefined;
 
   return (
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-semibold">Make a preset from a reference</h1>
         <p className="mt-2 rounded-xl bg-white px-4 py-3 text-sm">
-          <strong>Your photos never leave this browser.</strong> Each one is measured on your device and only five numbers are
-          kept: dark, middle and bright tones, contrast and colour strength. No image is uploaded or stored.
+          <strong>Your photos never leave this browser.</strong> Each one is measured on your device and only a few numbers are
+          kept: dark, middle and bright tones, contrast, colour strength and the tint of the darks, middles and brights. No
+          image is uploaded or stored.
         </p>
       </div>
 
@@ -274,12 +281,12 @@ export default function GenerateClient({ looks: initialLooks, initialLookId }: {
             <section className="rounded-2xl bg-white p-5">
               <h2 className="text-lg font-semibold">Before and after</h2>
               <p className="mb-3 text-sm text-muted">Tap a select to preview it.</p>
-              {previewPx ? <BeforeAfter pixels={previewPx} sliders={active} /> : <p className="text-sm text-muted">Tap a select above to preview it.</p>}
+              {previewPx ? <BeforeAfter pixels={previewPx} sliders={active} grade={activeGrade} /> : <p className="text-sm text-muted">Tap a select above to preview it.</p>}
             </section>
 
             <section className="rounded-2xl bg-white p-5">
               <h2 className="text-lg font-semibold">Measured, not guessed</h2>
-              <table className="mt-3 w-full text-sm tabular-nums">
+              <table className="mt-3 w-full text-sm tabular-nums [&_td]:pr-3 [&_th]:pr-3">
                 <thead className="text-left text-muted">
                   <tr><th className="font-normal" /><th className="font-normal">Reference</th><th className="font-normal">Shoot</th><th className="font-normal">With preset*</th></tr>
                 </thead>
@@ -298,20 +305,30 @@ export default function GenerateClient({ looks: initialLooks, initialLookId }: {
                     <td>{pct(result.shoot.average.contrast)}</td>
                     <td>{pct(after.contrast)}</td>
                   </tr>
+                  {result.ref.cast && result.shoot.average.cast && afterCast && ZONES.map((z, i) => (
+                    <tr key={z} className="border-t border-line">
+                      <td className="py-1.5">{["Tint of darks", "Tint of middles", "Tint of brights"][i]}</td>
+                      <td>{castText(castAt(result.ref.cast!, ZONE_CENTRE[z]))}</td>
+                      <td>{castText(castAt(result.shoot.average.cast!, ZONE_CENTRE[z]))}</td>
+                      <td>{castText(afterCast[z])}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
               <p className="mt-2 text-xs text-muted">
                 Shoot is the average of {result.shoot.count} selects. *Where the simple model puts it. The preset gets your shoot
-                closer to the reference. It won&apos;t reproduce it exactly.
+                closer to the reference. It won&apos;t reproduce it exactly. Tint reads the colour a photo leans toward at that
+                brightness, scene included. n/a: too few pixels at that brightness.
               </p>
             </section>
           </div>
 
           <section className="rounded-2xl bg-white p-5">
             <h2 className="text-lg font-semibold">What this preset does</h2>
-            <p className="mb-2 text-sm text-muted">Untick a slider to leave it out. Nudge any of them in Lightroom after you apply it.</p>
+            <p className="mb-2 text-sm text-muted">Untick a slider or colour to leave it out. Nudge any of them in Lightroom after you apply it.</p>
             <PresetPanel
               sliders={result.computed}
+              grade={result.grade}
               off={off}
               onToggle={(k) => { setOff((o) => { const n = new Set(o); if (n.has(k)) n.delete(k); else n.add(k); return n; }); setSaved(""); }}
             />

@@ -6,13 +6,13 @@ Photos are read in the browser and never uploaded. Only the numbers measured fro
 
 ## How it works
 
-1. **Measure** (`lib/preset/measure.ts`). Each photo is drawn to a canvas at 512px and measured. Five numbers are kept: luminance at the 5th, 50th and 95th percentiles, the spread of luminance (standard deviation) as contrast, and mean saturation. The pixels are dropped. The selects (3 to 8) are averaged into one shoot profile. Camera data is read with `exifr`. A file with no camera make gets a warning, not a rejection.
-2. **Map** (`lib/preset/sliders.ts`). One documented file holds every formula and clamp. It turns the gap between the reference and the shoot into Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation. White balance and tint are left alone: they belong to each photo.
+1. **Measure** (`lib/preset/measure.ts`). Each photo is drawn to a canvas at 512px and measured. Five numbers are kept: luminance at the 5th, 50th and 95th percentiles, the spread of luminance (standard deviation) as contrast, and mean saturation. Plus the average tint at ten brightness levels (30 small numbers), for Color Grading. The pixels are dropped. The selects (3 to 8) are averaged into one shoot profile. Camera data is read with `exifr`. A file with no camera make gets a warning, not a rejection.
+2. **Map** (`lib/preset/sliders.ts`). One documented file holds every formula and clamp. It turns the gap between the reference and the shoot into Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance and Saturation. Then the colour gap into Color Grading: a hue and saturation for the shadows, midtones and highlights wheels. White balance and tint are left alone: they belong to each photo, and grading works on top of them. Scene colour leaks into the tint (a blue sky, green grass), so a reference with a similar scene and light works best. Every wheel can be switched off.
 3. **Preview** (`lib/preset/adjust.ts`). The before and after runs the same model functions over the canvas. It's an approximation, Lightroom's own engine will differ.
 4. **Explain** (`lib/preset/explain.ts`). One plain-English line per slider, e.g. "Shadows +18: lifts the dark areas a little". Each slider can be switched off, which leaves it out of the file.
-5. **Preset** (`lib/xmp/templates/v2.ts`). A versioned template for Lightroom Classic 13 or later (Camera Raw 16, process version 2012), using the standard Camera Raw names. Never edit a shipped template: add the next version. `v1` stays so older history entries can be rebuilt.
+5. **Preset** (`lib/xmp/templates/v3.ts`). A versioned template for Lightroom Classic 13 or later (Camera Raw 16, process version 2012), using the standard Camera Raw names: the eight Basic sliders plus the Color Grading wheels (`SplitToningShadowHue/Saturation`, `ColorGradeMidtoneHue/Sat`, `SplitToningHighlightHue/Saturation`). Blending, Balance and white balance are never written. Never edit a shipped template: add the next version. `v1` and `v2` stay so older history entries can be rebuilt.
 
-No image leaves the browser. The only things sent to Supabase are the five numbers per photo, the slider values and the `.xmp` text.
+No image leaves the browser. The only things sent to Supabase are the measured numbers per photo, the slider and wheel values and the `.xmp` text.
 
 ## Landing page
 

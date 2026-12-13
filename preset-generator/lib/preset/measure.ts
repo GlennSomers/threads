@@ -1,4 +1,5 @@
-import type { Profile, ShootProfile } from "./types.ts";
+import { chroma } from "./sliders.ts";
+import { TINT_BINS, type Cast, type Profile, type ShootProfile } from "./types.ts";
 
 /** Rec. 709 luma on sRGB-encoded values, 0..1. */
 export const luma = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -26,14 +27,19 @@ function percentile(hist: Uint32Array, total: number, q: number) {
 }
 
 /**
- * Measures one photo from its RGBA bytes (canvas getImageData). Returns five numbers.
- * The 1024-bin histogram used for the percentiles lives only inside this function.
+ * Measures one photo from its RGBA bytes (canvas getImageData). Returns five numbers and the
+ * average tint at ten brightness levels. The 1024-bin histogram used for the percentiles
+ * lives only inside this function.
+ *
+ * Tint at a level: the average tint (see chroma() in sliders.ts) of every pixel whose
+ * luminance falls in it. Near-black pixels are skipped, as for saturation.
  */
 export function measure(data: Uint8ClampedArray | Uint8Array, width: number, height: number): Profile {
   const n = width * height;
   if (n === 0) throw new Error("Empty image");
   const hist = new Uint32Array(1024);
   let sum = 0, sumSq = 0, satSum = 0, satN = 0;
+  const cn = new Array(TINT_BINS).fill(0), cx = new Array(TINT_BINS).fill(0), cy = new Array(TINT_BINS).fill(0);
   for (let i = 0; i < n; i++) {
     const r = data[i * 4] / 255, g = data[i * 4 + 1] / 255, b = data[i * 4 + 2] / 255;
     const y = luma(r, g, b);
@@ -41,8 +47,12 @@ export function measure(data: Uint8ClampedArray | Uint8Array, width: number, hei
     sum += y;
     sumSq += y * y;
     if (Math.max(r, g, b) > SAT_MIN_BRIGHTNESS) {
-      satSum += hsvSaturation(r, g, b);
+      const sat = hsvSaturation(r, g, b);
+      satSum += sat;
       satN++;
+      const bin = Math.min(TINT_BINS - 1, Math.floor(y * TINT_BINS));
+      const c = chroma(r, g, b);
+      cn[bin]++; cx[bin] += c.x; cy[bin] += c.y;
     }
   }
   const mean = sum / n;
@@ -52,22 +62,40 @@ export function measure(data: Uint8ClampedArray | Uint8Array, width: number, hei
     p95: percentile(hist, n, 0.95),
     contrast: Math.sqrt(Math.max(0, sumSq / n - mean * mean)),
     saturation: satN ? satSum / satN : 0,
+    cast: { x: cx.map((v, i) => (cn[i] ? v / cn[i] : 0)), y: cy.map((v, i) => (cn[i] ? v / cn[i] : 0)), cover: cn.map((v) => v / n) },
   });
 }
 
 const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
 const round = (p: Profile): Profile => ({
   p5: r4(p.p5), p50: r4(p.p50), p95: r4(p.p95), contrast: r4(p.contrast), saturation: r4(p.saturation),
+  ...(p.cast && { cast: { x: p.cast.x.map(r4), y: p.cast.y.map(r4), cover: p.cast.cover.map(r4) } }),
 });
 
-/** Averages the selects into one shoot profile. Every photo counts equally. */
+/** Averages the tint at each level, each photo weighted by how many of its pixels sit there. */
+function averageCast(images: Profile[]): Cast | undefined {
+  if (!images.every((p) => p.cast)) return undefined;
+  const out: Cast = { x: [], y: [], cover: [] };
+  for (let i = 0; i < TINT_BINS; i++) {
+    const cover = images.reduce((a, p) => a + p.cast!.cover[i], 0);
+    out.x.push(cover ? images.reduce((a, p) => a + p.cast!.x[i] * p.cast!.cover[i], 0) / cover : 0);
+    out.y.push(cover ? images.reduce((a, p) => a + p.cast!.y[i] * p.cast!.cover[i], 0) / cover : 0);
+    out.cover.push(cover / images.length);
+  }
+  return out;
+}
+
+/** Averages the selects into one shoot profile. Every photo counts equally for tone and colour strength. */
 export function averageProfiles(images: Profile[]): ShootProfile {
   if (images.length === 0) throw new Error("No selects to average");
-  const avg = (k: keyof Profile) => images.reduce((a, p) => a + p[k], 0) / images.length;
+  const avg = (k: "p5" | "p50" | "p95" | "contrast" | "saturation") => images.reduce((a, p) => a + p[k], 0) / images.length;
   return {
-    version: 2,
+    version: images.every((p) => p.cast) ? 3 : 2,
     count: images.length,
-    average: round({ p5: avg("p5"), p50: avg("p50"), p95: avg("p95"), contrast: avg("contrast"), saturation: avg("saturation") }),
+    average: round({
+      p5: avg("p5"), p50: avg("p50"), p95: avg("p95"), contrast: avg("contrast"), saturation: avg("saturation"),
+      cast: averageCast(images),
+    }),
     images,
   };
 }

@@ -12,7 +12,7 @@ const MAIL = process.env.MAILPIT_URL || "http://127.0.0.1:54324";
 const IMAGE_MAGIC = [Buffer.from([0xff, 0xd8, 0xff]), Buffer.from("\x89PNG", "binary"), Buffer.from("RIFF"), Buffer.from("ftypavif")];
 (async () => {
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1, acceptDownloads: true });
+  const page = await browser.newPage(process.env.E2E_PHONE ? { ...require("playwright").devices["iPhone 13"], acceptDownloads: true } : { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1, acceptDownloads: true });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -70,18 +70,39 @@ const IMAGE_MAGIC = [Buffer.from([0xff, 0xd8, 0xff]), Buffer.from("\x89PNG", "bi
     return fs.readFileSync(p, "utf8");
   };
   const xml = await download("sample-preset");
-  let match = true;
+  // Colour wheels show "Hue 35, Sat 30" (or "Sat 0") and are stored under these Camera Raw names.
+  const GRADE = {
+    shadows: ["SplitToningShadowHue", "SplitToningShadowSaturation"],
+    midtones: ["ColorGradeMidtoneHue", "ColorGradeMidtoneSat"],
+    highlights: ["SplitToningHighlightHue", "SplitToningHighlightSaturation"],
+  };
+  const fileValue = (x, key) => (x.match(new RegExp(`crs:${key}="([^"]+)"`)) || [])[1];
+  let match = true, rows = 0;
   for (const [key, shown] of panel) {
-    const inFile = (xml.match(new RegExp(`crs:${key}="([^"]+)"`)) || [])[1];
+    rows++;
+    if (GRADE[key]) {
+      const [hue, sat] = GRADE[key];
+      const m = shown.match(/Hue (\d+), Sat (\d+)/);
+      const want = m ? [m[1], m[2]] : ["0", "0"];
+      const got = [fileValue(xml, hue), fileValue(xml, sat)];
+      if (got.join() !== want.join()) { match = false; console.log("MISMATCH", key, want, got); }
+      continue;
+    }
+    const inFile = fileValue(xml, key);
     if (inFile !== shown) { match = false; console.log("MISMATCH", key, shown, inFile); }
   }
-  console.log("panel matches file for all 8 sliders:", match);
+  console.log(`panel matches file for all ${rows} rows (8 sliders, 3 colour wheels):`, match && rows === 11);
   console.log("white balance keys in file:", /Temperature|crs:Tint|WhiteBalance/.test(xml));
 
   // Undo: switch Whites off, download again, it should be gone from the file.
   await page.click('input[aria-label="Include Whites in the preset"]');
   const xml2 = await download("whites-off");
   console.log("after switching Whites off -> Whites in file:", /Whites2012/.test(xml2), "| others still there:", /Shadows2012/.test(xml2));
+
+  // Same for a colour wheel.
+  await page.click('input[aria-label="Include Highlights colour in the preset"]');
+  const xml3 = await download("highlights-colour-off");
+  console.log("after switching Highlights colour off -> in file:", /SplitToningHighlight/.test(xml3), "| shadow wheel still there:", /SplitToningShadowHue/.test(xml3));
 
   // A file with no camera make gets a warning, not a rejection.
   await page.locator('input[type="file"]').last().setInputFiles(F + "/no-camera.jpg");
@@ -91,7 +112,7 @@ const IMAGE_MAGIC = [Buffer.from([0xff, 0xd8, 0xff]), Buffer.from("\x89PNG", "bi
 
   await page.goto(`${APP}/history`);
   await page.click("summary:has-text('What this preset does')");
-  console.log("history shows panel:", await page.isVisible("[data-slider='Exposure2012']"));
+  console.log("history shows panel:", await page.isVisible("[data-slider='Exposure2012']"), "| with colour wheels:", await page.isVisible("[data-slider='highlights']"));
   await page.screenshot({ path: S + "/history2.png", fullPage: true });
 
   // No request may carry an image.

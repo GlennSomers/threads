@@ -13,13 +13,17 @@
  * Order, as in Lightroom: Exposure, Contrast, Highlights, Shadows, Whites, Blacks,
  * then Vibrance and Saturation. Luminance is 0..1 on the sRGB-encoded image.
  *
+ * Colour comes from Color Grading (the last section): a tint for the shadows, midtones and
+ * highlights, worked out from how the photos' average tint differs at each brightness.
+ *
  * Not touched: white balance (Temperature) and Tint. See WHITE_BALANCE_NOTE.
  */
-import type { Profile, Sliders } from "./types.ts";
+import { TINT_BINS, ZONES, type Cast, type Grade, type Profile, type Sliders, type Tint, type Zone } from "./types.ts";
 
 export const WHITE_BALANCE_NOTE =
   "White balance and tint are left alone. They belong to each photo: the light changes from frame to frame, " +
-  "so one fixed value in a preset would push some photos the wrong way. Set them per photo, then apply the preset.";
+  "so one fixed value in a preset would push some photos the wrong way. The colour of the look comes from " +
+  "Color Grading instead, which works on top of each photo's own white balance.";
 
 /** Hard limits on each slider, in Lightroom units. Exposure is in stops. */
 export const CLAMPS: Sliders = {
@@ -191,4 +195,166 @@ export function predict(shoot: Profile, s: Sliders) {
     p95: toneCurve(shoot.p95, s),
     saturation: satCurve(shoot.saturation, s),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Color Grading
+// ---------------------------------------------------------------------------
+//
+// Colour is measured as a tint: how far a pixel leans away from grey, as a 2D vector.
+//   x = R - (G + B) / 2          red (+) against cyan (-)
+//   y = (sqrt(3) / 2) * (G - B)  green (+) against blue and magenta (-)
+// Its angle is the hue in degrees, as on Lightroom's colour wheels: 0 red, 60 yellow,
+// 120 green, 180 cyan, 240 blue, 300 magenta. Its length is how strong the tint is.
+//
+// Each photo keeps its average tint at ten brightness levels (measure.ts). A grade shows up
+// as a shift in those averages: warm highlights move the bright levels toward orange, teal
+// shadows move the dark levels toward cyan. The scene shifts them too (a blue sky, green
+// grass), which is why the reference should show a similar scene to the shoot.
+
+export const chroma = (r: number, g: number, b: number) => ({ x: r - (g + b) / 2, y: (Math.sqrt(3) / 2) * (g - b) });
+
+// The RGB change that adds tint (x, y) without changing luminance: solves
+//   dR - dG/2 - dB/2 = x,  (sqrt(3)/2)(dG - dB) = y,  0.2126 dR + 0.7152 dG + 0.0722 dB = 0.
+const TINT_TO_RGB = (() => {
+  const k = Math.sqrt(3) / 2;
+  const m = [[1, -0.5, -0.5], [0, k, -k], [0.2126, 0.7152, 0.0722]];
+  const det = (a: number[][]) =>
+    a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+  const d = det(m);
+  // Columns of the inverse for right-hand sides (1, 0, 0) and (0, 1, 0), by Cramer's rule.
+  const col = (rhs: number[]) => [0, 1, 2].map((i) => det(m.map((row, r) => row.map((v, c) => (c === i ? rhs[r] : v)))) / d);
+  return { fromX: col([1, 0, 0]), fromY: col([0, 1, 0]) };
+})();
+export const tintToRgb = (x: number, y: number) =>
+  [0, 1, 2].map((i) => TINT_TO_RGB.fromX[i] * x + TINT_TO_RGB.fromY[i] * y) as [number, number, number];
+
+/** How much each wheel covers a tone. They overlap, as Lightroom's do with Blending at its default 50. */
+export const ZONE_WEIGHT: Record<Zone, (v: number) => number> = {
+  shadows: (v) => 1 - smoothstep(0.1, 0.55, v),
+  midtones: (v) => bell(v, 0.5, 0.22),
+  highlights: (v) => smoothstep(0.45, 0.9, v),
+};
+/** The tone each wheel is solved at, and where the numbers table reads each zone's tint. */
+export const ZONE_CENTRE: Record<Zone, number> = { shadows: 0.15, midtones: 0.5, highlights: 0.85 };
+
+/** Reading a tint at a tone blends the nearby levels: each level weighs its share of pixels times a bell this wide. */
+const TINT_READ_WIDTH = 0.12;
+/** A tone needs this share of the photo's pixels nearby (bell-weighted) before its tint is trusted. */
+export const MIN_COVER = 0.01;
+
+/** The photo's tint at tone v, or null where too few pixels sit near v to say. */
+export function castAt(c: Cast, v: number): Tint | null {
+  let w = 0, x = 0, y = 0;
+  for (let i = 0; i < TINT_BINS; i++) {
+    const wi = c.cover[i] * bell(v, (i + 0.5) / TINT_BINS, TINT_READ_WIDTH);
+    w += wi; x += wi * c.x[i]; y += wi * c.y[i];
+  }
+  return w < MIN_COVER ? null : { x: x / w, y: y / w };
+}
+
+/** The input tone that the tone sliders move onto v (bisection, the curve only rises). */
+export function invertTone(v: number, s: Sliders) {
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2;
+    if (toneCurve(mid, s) < v) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/**
+ * At saturation 100, a grey fully inside a wheel's zone takes on a tint of GRADE_STRENGTH
+ * (a fifth of the scale). This is the model's guess at Lightroom's wheels. Lightroom's engine differs.
+ */
+export const GRADE_STRENGTH = 0.2;
+/** Saturation never goes above this. Past it a grade turns garish, and the model is least sure. */
+export const GRADE_MAX_SAT = 50;
+/** Below this the tint is measuring noise or scene, so the wheel is left at 0. */
+export const GRADE_DEAD_ZONE = 3;
+
+export const zeroGrade = (): Grade => ({ shadows: { hue: 0, sat: 0 }, midtones: { hue: 0, sat: 0 }, highlights: { hue: 0, sat: 0 } });
+
+/** The tint a grade adds at tone v: each wheel, weighted by how much its zone covers v. */
+export function gradeTint(v: number, g: Grade): Tint {
+  let x = 0, y = 0;
+  for (const z of ZONES) {
+    if (!g[z].sat) continue;
+    const a = (g[z].hue * Math.PI) / 180, amt = ZONE_WEIGHT[z](v) * (g[z].sat / 100) * GRADE_STRENGTH;
+    x += amt * Math.cos(a);
+    y += amt * Math.sin(a);
+  }
+  return { x, y };
+}
+
+/** Saturation and Vibrance scale every tint. The scale is read at the shoot's mean saturation. */
+const tintScale = (shoot: Profile, s: Sliders) => (shoot.saturation > 0.02 ? satCurve(shoot.saturation, s) / shoot.saturation : 1);
+
+/** Solves a 3x3 system a * out = b (Gaussian elimination, the matrix is well conditioned). */
+function solve3(a: number[][], b: number[]) {
+  const m = a.map((row, i) => [...row, b[i]]);
+  for (let i = 0; i < 3; i++) {
+    for (let r = i + 1; r < 3; r++) {
+      const f = m[r][i] / m[i][i];
+      for (let c = i; c < 4; c++) m[r][c] -= f * m[i][c];
+    }
+  }
+  const out = [0, 0, 0];
+  for (let i = 2; i >= 0; i--) {
+    let acc = m[i][3];
+    for (let c = i + 1; c < 3; c++) acc -= m[i][c] * out[c];
+    out[i] = acc / m[i][i];
+  }
+  return out;
+}
+
+/**
+ * Where the model says the shoot's tint lands at each zone's centre tone, with these sliders
+ * and this grade. The tone sliders move pixels between levels, so the tint at output tone c
+ * is the shoot's tint at the input tone that lands on c (invertTone), scaled by Saturation and
+ * Vibrance, plus the grade. null for a zone with too few pixels to say.
+ */
+export function predictCast(shoot: Profile, s: Sliders, g: Grade): Record<Zone, Tint | null> | undefined {
+  if (!shoot.cast) return undefined;
+  const k = tintScale(shoot, s);
+  const out = {} as Record<Zone, Tint | null>;
+  for (const z of ZONES) {
+    const c = ZONE_CENTRE[z];
+    const t = castAt(shoot.cast, invertTone(c, s));
+    const add = gradeTint(c, g);
+    out[z] = t && { x: t.x * k + add.x, y: t.y * k + add.y };
+  }
+  return out;
+}
+
+/**
+ * Works out Color Grading from the tint of the reference and the shoot. Returns null when
+ * either was measured before colour was (no `cast`), so there is nothing to compare.
+ *
+ * 1. At each zone's centre tone, the tint still needed = the reference's tint there minus where
+ *    the shoot's tint lands with the tone and saturation sliders (predictCast with no grade).
+ *    A zone with too few pixels in either photo needs 0.
+ * 2. The zones overlap, so the three wheels are solved together: at each centre tone, the sum
+ *    of every wheel's tint (weighted by ZONE_WEIGHT) must equal the tint needed there.
+ * 3. Each wheel: hue = the angle of its tint, saturation = its length / GRADE_STRENGTH * 100.
+ *    Saturation is capped at GRADE_MAX_SAT, and under GRADE_DEAD_ZONE the wheel stays at 0.
+ */
+export function mapGrade(ref: Profile, shoot: Profile, s: Sliders): Grade | null {
+  if (!ref.cast || !shoot.cast) return null;
+  const landed = predictCast(shoot, s, zeroGrade())!;
+  const need = ZONES.map((z) => {
+    const r = castAt(ref.cast!, ZONE_CENTRE[z]), l = landed[z];
+    return r && l ? { x: r.x - l.x, y: r.y - l.y } : { x: 0, y: 0 };
+  });
+  const w = ZONES.map((zi) => ZONES.map((zj) => ZONE_WEIGHT[zj](ZONE_CENTRE[zi])));
+  const gx = solve3(w, need.map((n) => n.x));
+  const gy = solve3(w, need.map((n) => n.y));
+  const grade = zeroGrade();
+  ZONES.forEach((z, i) => {
+    const sat = Math.min(GRADE_MAX_SAT, (Math.hypot(gx[i], gy[i]) / GRADE_STRENGTH) * 100);
+    if (sat < GRADE_DEAD_ZONE) return;
+    const hue = Math.round(((Math.atan2(gy[i], gx[i]) * 180) / Math.PI + 360) % 360) % 360;
+    grade[z] = { hue, sat: Math.round(sat) };
+  });
+  return grade;
 }

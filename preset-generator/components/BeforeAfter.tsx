@@ -1,11 +1,11 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import { adjust } from "@/lib/preset/adjust";
-import type { Sliders } from "@/lib/preset/types";
+import type { Grade, Sliders } from "@/lib/preset/types";
 import type { Pixels } from "@/lib/browser/load";
 
 /** The select twice, before and after the sliders, with a draggable split. Drawn locally. */
-export default function BeforeAfter({ pixels, sliders }: { pixels: Pixels; sliders: Sliders }) {
+export default function BeforeAfter({ pixels, sliders, grade }: { pixels: Pixels; sliders: Sliders; grade?: Grade | null }) {
   const before = useRef<HTMLCanvasElement>(null);
   const after = useRef<HTMLCanvasElement>(null);
   const [split, setSplit] = useState(50);
@@ -16,8 +16,8 @@ export default function BeforeAfter({ pixels, sliders }: { pixels: Pixels; slide
       if (c) { c.width = width; c.height = height; }
     }
     before.current?.getContext("2d")?.putImageData(new ImageData(new Uint8ClampedArray(data), width, height), 0, 0);
-    after.current?.getContext("2d")?.putImageData(new ImageData(adjust(data, sliders), width, height), 0, 0);
-  }, [pixels, sliders]);
+    after.current?.getContext("2d")?.putImageData(new ImageData(adjust(data, sliders, grade ?? undefined), width, height), 0, 0);
+  }, [pixels, sliders, grade]);
 
   return (
     <figure>
