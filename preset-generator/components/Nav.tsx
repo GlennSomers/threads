@@ -12,7 +12,7 @@ export default async function Nav() {
   return (
     <header className="border-b border-line bg-white/90 backdrop-blur">
       <nav className="mx-auto flex max-w-5xl items-center gap-5 px-4 py-3 text-sm">
-        <Link href="/generate" className="font-semibold">Preset Generator</Link>
+        <Link href="/" className="font-semibold">Preset Generator</Link>
         {email && (
           <>
             <Link href="/generate" className="text-muted hover:text-ink">Generate</Link>

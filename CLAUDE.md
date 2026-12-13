@@ -84,3 +84,4 @@ Write every chat reply to Glenn using the rules in `.claude/skills/straight-talk
 - The database schema is `preset-generator/supabase/migrations/`. Add new migrations, never edit a shipped one.
 - Preset templates in `preset-generator/lib/xmp/templates/` are versioned. Never edit a shipped template: add the next version.
 - Photos are never uploaded or stored. Only measured numbers go to Supabase.
+- `/` is the landing page with the waitlist (`app/(marketing)/`). The app screens are in `app/(app)/`.

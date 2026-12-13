@@ -14,9 +14,17 @@ Photos are read in the browser and never uploaded. Only the numbers measured fro
 
 No image leaves the browser. The only things sent to Supabase are the five numbers per photo, the slider values and the `.xmp` text.
 
+## Landing page
+
+`/` is a public, one-page landing site with a waitlist (`app/(marketing)/`). The app screens sit in `app/(app)/` with their own layout, so URLs are unchanged.
+
+- The waitlist form posts to a server action that inserts into the `waitlist` table with the anon key. RLS allows insert only, so nobody can read the list through the API. See it in the Supabase dashboard (Table Editor, `waitlist`). One row per address, whatever the capitals.
+- The before and after and its slider list come from the Generator's own code: `scripts/make-landing-images.ts` flattens a street photo, maps it to a reference with `lib/preset/sliders.ts` and renders the result with `lib/preset/adjust.ts`. The values land in `lib/landing/sample.json`.
+- Photos are from Unsplash (free licence) and live in `public/landing/`. Swap in your own by replacing the files with the same names, and rerun the script for the before and after.
+
 ## Setup
 
-1. Create a Supabase project. In the SQL editor, run `supabase/migrations/0001_init.sql`. It creates `looks`, `generations` and `xmps` with Row Level Security on, a private `presets` storage bucket, and a `rls_status()` check.
+1. Create a Supabase project. In the SQL editor, run `supabase/migrations/0001_init.sql`, then `0002_waitlist.sql`. It creates `looks`, `generations` and `xmps` with Row Level Security on, a private `presets` storage bucket, a `rls_status()` check, and the insert-only `waitlist` table.
 2. Supabase, Authentication, URL Configuration: set Site URL to your app URL and add `http://localhost:3000/**` and `https://<your-domain>/**` to Redirect URLs. Email magic links are on by default.
 3. Copy `.env.example` to `.env.local` and fill in:
    - `NEXT_PUBLIC_SUPABASE_URL`
