@@ -41,6 +41,13 @@ Needs Docker. `npx supabase start -x studio,realtime,edge-runtime,logflare,vecto
 
 New project from this repo, Root Directory `preset-generator`, framework Next.js. Add the three env vars. `vercel.json` skips builds when nothing in this folder changed.
 
+Live now:
+
+- Site: https://preset-generator-eight.vercel.app (Vercel project `preset-generator`, team glenn-9f53).
+- Supabase project `preset-generator` (ref `hncfhabjmrzwcmzfnqmv`, eu-west-1). Migrations 0001 and 0002 applied.
+- Supabase Auth Site URL is the live site. Redirect allow list: the live site, `https://*-glenn-9f53.vercel.app/**` for previews, and `http://localhost:3000/**`.
+- Other `*-glenn-9f53.vercel.app` addresses sit behind Vercel's login (Deployment Protection). Share the `-eight` address.
+
 ## Tests
 
 - `npm test`: unit tests for measuring and mapping, run on the fixture images in `test/fixtures/` (rebuild them with `python3 test/fixtures/make-fixtures.py`). Node 22+.
