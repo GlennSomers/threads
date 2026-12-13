@@ -11,7 +11,37 @@ export type Profile = {
   contrast: number; // standard deviation of luminance: how spread out the tones are
   saturation: number; // mean HSV saturation, 0 (grey) to 1 (pure colour)
   cast?: Cast; // tint by brightness. Missing on photos measured before colour was (version 2)
+  mix?: Mix; // the eight colour ranges. Missing on photos measured before the Color Mixer (versions 2 and 3)
 };
+
+/**
+ * Lightroom's eight Color Mixer ranges, by the hue (degrees, HSV) each is centred on.
+ * A pixel between two centres counts toward both, in proportion to how near it is.
+ */
+export const BANDS = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"] as const;
+export type Band = (typeof BANDS)[number];
+export const BAND_CENTRE: Record<Band, number> = {
+  Red: 0, Orange: 30, Yellow: 60, Green: 120, Aqua: 180, Blue: 240, Purple: 270, Magenta: 300,
+};
+
+/**
+ * The photo's colours, per Color Mixer range (arrays in BANDS order). Each pixel counts in
+ * proportion to its saturation, and near-greys not at all (see MIX_MIN_SAT in measure.ts):
+ * their hue is noise. So a range's averages are mostly its most colourful pixels.
+ *   cover: how much of the photo is in the range: the share of its pixels, times their saturation
+ *   hue: their average hue, in degrees from the range's centre (+ toward the next range)
+ *   sat: their average HSV saturation, 0..1
+ *   lum: their average luminance, 0..1
+ *   overlap: how much of the photo is shared by this range and the next (as cover, with each
+ *            pixel's weight in one times its weight in the other). Neighbouring ranges' sliders reach
+ *            each other's pixels; this says how much, so the eight can be solved together.
+ */
+export type Mix = { cover: number[]; hue: number[]; sat: number[]; lum: number[]; overlap: number[] };
+
+/** One Color Mixer range in Lightroom units, -100..100 each. The Generator leaves `lum` at 0 (see mapMix). */
+export type BandAdjust = { hue: number; sat: number; lum: number };
+/** null for a range that isn't in both the reference and the shoot: it is left at 0. */
+export type MixAdjust = Record<Band, BandAdjust | null>;
 
 /** The three tone zones that Lightroom's Color Grading works on. */
 export const ZONES = ["shadows", "midtones", "highlights"] as const;
@@ -31,11 +61,20 @@ export type Tint = { x: number; y: number };
 export type ZoneGrade = { hue: number; sat: number };
 export type Grade = Record<Zone, ZoneGrade>;
 
-/** Several selects averaged into one shoot profile. */
-export type ShootProfile = { version: 2 | 3; count: number; average: Profile; images: Profile[] };
+/**
+ * Model versions: 2 tones and colour strength, 3 adds tint (Color Grading), 4 adds the
+ * Color Mixer ranges. A set of photos gets the lowest version every photo in it has.
+ */
+export type ModelVersion = 2 | 3 | 4;
 
-/** A saved look: the profile of one reference photo. */
-export type LookProfile = { version: 2 | 3; reference: Profile };
+/** Several photos averaged into one profile. */
+export type ShootProfile = { version: ModelVersion; count: number; average: Profile; images: Profile[] };
+
+/**
+ * A saved look. `reference` is the average of the reference photos (one photo before
+ * version 4); `images` and `count` hold each reference photo's numbers.
+ */
+export type LookProfile = { version: ModelVersion; reference: Profile; count?: number; images?: Profile[] };
 
 export const SLIDER_KEYS = [
   "Exposure2012",
@@ -56,3 +95,6 @@ export const GRADE_CRS: Record<Zone, { hue: string; sat: string }> = {
   midtones: { hue: "ColorGradeMidtoneHue", sat: "ColorGradeMidtoneSat" },
   highlights: { hue: "SplitToningHighlightHue", sat: "SplitToningHighlightSaturation" },
 };
+
+/** Camera Raw names for one Color Mixer range. */
+export const mixCrs = (b: Band) => ({ hue: `HueAdjustment${b}`, sat: `SaturationAdjustment${b}`, lum: `LuminanceAdjustment${b}` });

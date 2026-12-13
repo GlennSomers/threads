@@ -13,12 +13,18 @@
  * Order, as in Lightroom: Exposure, Contrast, Highlights, Shadows, Whites, Blacks,
  * then Vibrance and Saturation. Luminance is 0..1 on the sRGB-encoded image.
  *
- * Colour comes from Color Grading (the last section): a tint for the shadows, midtones and
- * highlights, worked out from how the photos' average tint differs at each brightness.
+ * Colour comes from two places, solved in Lightroom's order:
+ *   - the Color Mixer: hue, saturation and luminance for each of eight colour ranges,
+ *     from how each range's average colour differs between the photos;
+ *   - Color Grading: a tint for the shadows, midtones and highlights, from how the photos'
+ *     average tint differs at each brightness, after the Color Mixer.
  *
  * Not touched: white balance (Temperature) and Tint. See WHITE_BALANCE_NOTE.
  */
-import { TINT_BINS, ZONES, type Cast, type Grade, type Profile, type Sliders, type Tint, type Zone } from "./types.ts";
+import {
+  BAND_CENTRE, BANDS, TINT_BINS, ZONES,
+  type Band, type BandAdjust, type Cast, type Grade, type MixAdjust, type Profile, type Sliders, type Tint, type Zone,
+} from "./types.ts";
 
 export const WHITE_BALANCE_NOTE =
   "White balance and tint are left alone. They belong to each photo: the light changes from frame to frame, " +
@@ -290,19 +296,23 @@ export function gradeTint(v: number, g: Grade): Tint {
 }
 
 
-/** Solves a 3x3 system a * out = b (Gaussian elimination, the matrix is well conditioned). */
-function solve3(a: number[][], b: number[]) {
+/** Solves a * out = b (Gaussian elimination with partial pivoting; the systems here are small and diagonally heavy). */
+function solve(a: number[][], b: number[]) {
+  const n = b.length;
   const m = a.map((row, i) => [...row, b[i]]);
-  for (let i = 0; i < 3; i++) {
-    for (let r = i + 1; r < 3; r++) {
+  for (let i = 0; i < n; i++) {
+    let p = i;
+    for (let r = i + 1; r < n; r++) if (Math.abs(m[r][i]) > Math.abs(m[p][i])) p = r;
+    [m[i], m[p]] = [m[p], m[i]];
+    for (let r = i + 1; r < n; r++) {
       const f = m[r][i] / m[i][i];
-      for (let c = i; c < 4; c++) m[r][c] -= f * m[i][c];
+      for (let c = i; c <= n; c++) m[r][c] -= f * m[i][c];
     }
   }
-  const out = [0, 0, 0];
-  for (let i = 2; i >= 0; i--) {
-    let acc = m[i][3];
-    for (let c = i + 1; c < 3; c++) acc -= m[i][c] * out[c];
+  const out = new Array(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) {
+    let acc = m[i][n];
+    for (let c = i + 1; c < n; c++) acc -= m[i][c] * out[c];
     out[i] = acc / m[i][i];
   }
   return out;
@@ -316,14 +326,15 @@ function solve3(a: number[][], b: number[]) {
  * warm tones, and assuming they scale it made the grade pick the opposite colour to fight it.
  * null for a zone with too few pixels to say.
  */
-export function predictCast(shoot: Profile, s: Sliders, g: Grade): Record<Zone, Tint | null> | undefined {
+export function predictCast(shoot: Profile, s: Sliders, g: Grade, mix?: MixAdjust | null): Record<Zone, Tint | null> | undefined {
   if (!shoot.cast) return undefined;
+  const m = mix ? mixTint(shoot, mix) : { x: 0, y: 0 };
   const out = {} as Record<Zone, Tint | null>;
   for (const z of ZONES) {
     const c = ZONE_CENTRE[z];
     const t = castAt(shoot.cast, invertTone(c, s));
     const add = gradeTint(c, g);
-    out[z] = t && { x: t.x + add.x, y: t.y + add.y };
+    out[z] = t && { x: t.x + m.x + add.x, y: t.y + m.y + add.y };
   }
   return out;
 }
@@ -331,25 +342,27 @@ export function predictCast(shoot: Profile, s: Sliders, g: Grade): Record<Zone, 
 /**
  * Works out Color Grading from the tint of the reference and the shoot. Returns null when
  * either was measured before colour was (no `cast`), so there is nothing to compare.
+ * `mix` is the Color Mixer, which Lightroom applies first: its change to the tint is counted
+ * before the wheels are solved, so the two don't both push the same colour.
  *
  * 1. At each zone's centre tone, the tint still needed = the reference's tint there minus where
- *    the shoot's tint lands with the tone sliders (predictCast with no grade).
+ *    the shoot's tint lands with the tone sliders and the mixer (predictCast with no grade).
  *    A zone with too few pixels in either photo needs 0.
  * 2. The zones overlap, so the three wheels are solved together: at each centre tone, the sum
  *    of every wheel's tint (weighted by ZONE_WEIGHT) must equal the tint needed there.
  * 3. Each wheel: hue = the angle of its tint, saturation = its length / GRADE_STRENGTH * 100.
  *    Saturation is capped at GRADE_MAX_SAT, and under GRADE_DEAD_ZONE the wheel stays at 0.
  */
-export function mapGrade(ref: Profile, shoot: Profile, s: Sliders): Grade | null {
+export function mapGrade(ref: Profile, shoot: Profile, s: Sliders, mix?: MixAdjust | null): Grade | null {
   if (!ref.cast || !shoot.cast) return null;
-  const landed = predictCast(shoot, s, zeroGrade())!;
+  const landed = predictCast(shoot, s, zeroGrade(), mix)!;
   const need = ZONES.map((z) => {
     const r = castAt(ref.cast!, ZONE_CENTRE[z]), l = landed[z];
     return r && l ? { x: r.x - l.x, y: r.y - l.y } : { x: 0, y: 0 };
   });
   const w = ZONES.map((zi) => ZONES.map((zj) => ZONE_WEIGHT[zj](ZONE_CENTRE[zi])));
-  const gx = solve3(w, need.map((n) => n.x));
-  const gy = solve3(w, need.map((n) => n.y));
+  const gx = solve(w, need.map((n) => n.x));
+  const gy = solve(w, need.map((n) => n.y));
   const grade = zeroGrade();
   ZONES.forEach((z, i) => {
     const sat = Math.min(GRADE_MAX_SAT, (Math.hypot(gx[i], gy[i]) / GRADE_STRENGTH) * 100);
@@ -358,4 +371,191 @@ export function mapGrade(ref: Profile, shoot: Profile, s: Sliders): Grade | null
     grade[z] = { hue, sat: Math.round(sat) };
   });
   return grade;
+}
+
+// ---------------------------------------------------------------------------
+// Color Mixer
+// ---------------------------------------------------------------------------
+//
+// Lightroom's Color Mixer (HSL) has eight colour ranges. Each has three sliders, -100..100:
+// Hue turns the range's colours toward its neighbours, Saturation strengthens or mutes them,
+// Luminance brightens or darkens them. A pixel sits between two range centres (BAND_CENTRE)
+// and answers to both, in proportion to how near it is to each.
+//
+// The scene matters even more here than for Color Grading: the oranges in a garage are wood,
+// in a fridge they are beer. A range is only matched when it covers enough of both the
+// reference and the shoot (MIN_MIX_COVER), and every slider is kept small (MIX_CLAMP).
+
+/** HSV hue in degrees, 0..360 (0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta). */
+export function hsvHue(r: number, g: number, b: number) {
+  const max = Math.max(r, g, b), d = max - Math.min(r, g, b);
+  if (d <= 0) return 0;
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+}
+
+const CENTRES = BANDS.map((b) => BAND_CENTRE[b]);
+
+/**
+ * The two ranges a hue sits between, how much it counts toward each (they add to 1) and its
+ * distance in degrees from each range's centre (+ toward the next range, - toward the last).
+ */
+export function bandWeights(hue: number) {
+  const h = ((hue % 360) + 360) % 360;
+  let i = CENTRES.length - 1;
+  while (CENTRES[i] > h) i--;
+  const j = (i + 1) % CENTRES.length;
+  const span = (CENTRES[j] - CENTRES[i] + 360) % 360 || 360;
+  const t = (h - CENTRES[i]) / span;
+  return [
+    { band: i, weight: 1 - t, offset: t * span },
+    { band: j, weight: t, offset: (t - 1) * span },
+  ];
+}
+
+/** Hue +100 turns a range's colours this many degrees. */
+export const MIX_HUE_DEG = 30;
+/** Luminance +100 moves a fully saturated colour's luminance by this much (greys don't move). Preview only. */
+export const MIX_LUM_STRENGTH = 0.15;
+/** Each slider's limit. Past these the scene, not the look, is most likely what differs. */
+export const MIX_CLAMP: Omit<BandAdjust, "lum"> = { hue: 30, sat: 40 };
+/** Below this a slider stays at 0. */
+export const MIX_DEAD_ZONE = 5;
+/** Keeps the eight ranges' joint solve steady where neighbours can't be told apart (see mapMix). */
+const MIX_RIDGE = 0.02;
+/** A range must cover this much of both the reference and the shoot to be matched (cover: share of pixels x saturation). */
+export const MIN_MIX_COVER = 0.01;
+
+/**
+ * The mixer's change to one pixel, given its HSV hue and saturation:
+ * hue turn in degrees, saturation factor, and luminance change (before clipping).
+ * Near-grey pixels are barely touched: the change fades in up to MIX_FULL_SAT.
+ */
+const MIX_FULL_SAT = 0.15;
+export function mixAt(hue: number, sat: number, mix: MixAdjust) {
+  const fade = smoothstep(0, MIX_FULL_SAT, sat);
+  let dh = 0, k = 0, dl = 0;
+  for (const { band, weight } of bandWeights(hue)) {
+    const a = mix[BANDS[band]];
+    if (!a) continue;
+    dh += weight * (a.hue / 100) * MIX_HUE_DEG;
+    k += weight * (a.sat / 100);
+    dl += weight * (a.lum / 100) * MIX_LUM_STRENGTH;
+  }
+  return { dh: dh * fade, k: 1 + k * fade, dl: dl * sat };
+}
+
+/** A colour's tint (chroma()) at HSV hue h, saturation s and luminance y, roughly: length s * value. */
+function tintOf(hue: number, sat: number, lum: number): Tint {
+  const a = (hue * Math.PI) / 180;
+  const len = sat * Math.min(1, lum * 1.4);
+  return { x: len * Math.cos(a), y: len * Math.sin(a) };
+}
+
+/**
+ * How much the mixer moves the photo's average tint: each range's colour, at its measured
+ * hue, saturation and luminance, before and after, weighted by how much of the photo it covers.
+ * The same change is assumed at every brightness (the measurements don't say which tones hold
+ * which colours).
+ */
+export function mixTint(shoot: Profile, mix: MixAdjust): Tint {
+  if (!shoot.mix) return { x: 0, y: 0 };
+  let x = 0, y = 0;
+  BANDS.forEach((b, i) => {
+    const a = mix[b];
+    const cover = shoot.mix!.cover[i];
+    if (!a || !cover) return;
+    const h = BAND_CENTRE[b] + shoot.mix!.hue[i], sat = shoot.mix!.sat[i], lum = shoot.mix!.lum[i];
+    const before = tintOf(h, sat, lum);
+    const after = tintOf(h + (a.hue / 100) * MIX_HUE_DEG, clamp(sat * (1 + a.sat / 100), 0, 1), lum);
+    x += cover * (after.x - before.x);
+    y += cover * (after.y - before.y);
+  });
+  return { x, y };
+}
+
+const finishMix = (key: "hue" | "sat", v: number) => {
+  const c = clamp(v, -MIX_CLAMP[key], MIX_CLAMP[key]);
+  return Math.abs(c) < MIX_DEAD_ZONE ? 0 : Math.round(c) || 0;
+};
+
+/**
+ * How much range j's sliders reach range i's pixels, on average: the sum over range i's pixels
+ * of (weight in i x weight in j), over the sum of their weight in i. 1 on its own would mean every
+ * pixel sat dead on the range's centre. Only neighbours share pixels.
+ */
+export function reach(mix: NonNullable<Profile["mix"]>, i: number, j: number) {
+  const n = BANDS.length, cover = mix.cover[i];
+  if (!cover) return i === j ? 1 : 0;
+  const prev = (i + n - 1) % n, next = (i + 1) % n;
+  if (i === j) return (cover - mix.overlap[i] - mix.overlap[prev]) / cover;
+  if (j === next) return mix.overlap[i] / cover;
+  if (j === prev) return mix.overlap[prev] / cover;
+  return 0;
+}
+
+/**
+ * Works out the Color Mixer from each colour range of the reference and the shoot.
+ * Returns null when either was measured before the mixer was (no `mix`).
+ *
+ * 1. For each range that covers at least MIN_MIX_COVER of both photos, the change still needed:
+ *      hue: reference's average hue - shoot's average hue, in units of MIX_HUE_DEG
+ *      saturation: reference's saturation / the shoot's after Vibrance and Saturation - 1
+ * 2. A pixel between two ranges answers to both sliders, so a range's own slider moves its
+ *    average only part of the way and its neighbours' sliders move it too (reach). The ranges
+ *    are solved together: for each range, the sum over ranges of reach x slider = the change needed.
+ * 3. x 100 for Lightroom units, clamped (MIX_CLAMP), small values go to 0 (MIX_DEAD_ZONE).
+ * A range missing from either photo is null: there is nothing to copy, so its sliders stay at 0.
+ *
+ * Luminance stays at 0. How bright a colour is mostly says what the colour belongs to (dark red
+ * toolboxes, bright red labels), and what is left once the tone sliders have done their part
+ * moved with small changes to the measuring: it pointed one way, then the other, on the same photos.
+ */
+export function mapMix(ref: Profile, shoot: Profile, s: Sliders): MixAdjust | null {
+  if (!ref.mix || !shoot.mix) return null;
+  const rm = ref.mix, sm = shoot.mix;
+  const used = BANDS.map((_, i) => rm.cover[i] >= MIN_MIX_COVER && sm.cover[i] >= MIN_MIX_COVER);
+  const idx = BANDS.map((_, i) => i).filter((i) => used[i]);
+  const out = Object.fromEntries(BANDS.map((b) => [b, null])) as MixAdjust;
+  if (!idx.length) return out;
+  const a = idx.map((i) => idx.map((j) => reach(sm, i, j)));
+  const need = { hue: [] as number[], sat: [] as number[] };
+  for (const i of idx) {
+    const sat = satCurve(sm.sat[i], s);
+    need.hue.push((rm.hue[i] - sm.hue[i]) / MIX_HUE_DEG);
+    need.sat.push(sat > 0.01 ? rm.sat[i] / sat - 1 : 0);
+  }
+  // Ridge least squares: (AᵀA + λI) x = Aᵀ need. Where two ranges' pixels all sit between
+  // them, the photo can't tell their sliders apart (A is nearly singular); the ridge then
+  // shares the change between them instead of sending one up and the other down.
+  const at = a[0].map((_, c) => a.map((row) => row[c]));
+  const ata = at.map((row) => at.map((col) => row.reduce((acc, v, k) => acc + v * col[k], 0)));
+  ata.forEach((row, i) => (row[i] += MIX_RIDGE));
+  const fit = (b: number[]) => solve(ata, at.map((row) => row.reduce((acc, v, k) => acc + v * b[k], 0)));
+  const hue = fit(need.hue), sat = fit(need.sat);
+  idx.forEach((i, k) => {
+    out[BANDS[i]] = { hue: finishMix("hue", hue[k] * 100), sat: finishMix("sat", sat[k] * 100), lum: 0 };
+  });
+  return out;
+}
+
+export const zeroMix = (): MixAdjust => Object.fromEntries(BANDS.map((b) => [b, null])) as MixAdjust;
+
+/**
+ * Where the model puts each range of the shoot with these sliders and this mixer. A range's
+ * pixels answer to its own sliders and its neighbours' (reach), as in mapMix.
+ */
+export function predictMix(shoot: Profile, s: Sliders, mix: MixAdjust) {
+  if (!shoot.mix) return undefined;
+  const sm = shoot.mix;
+  const total = (i: number, k: keyof BandAdjust) =>
+    BANDS.reduce((acc, b, j) => acc + reach(sm, i, j) * ((mix[b]?.[k] ?? 0) / 100), 0);
+  return BANDS.map((_, i) => {
+    const base = satCurve(sm.sat[i], s);
+    return {
+      hue: sm.hue[i] + total(i, "hue") * MIX_HUE_DEG,
+      sat: clamp(base * (1 + total(i, "sat")), 0, 1),
+      lum: toneCurve(sm.lum[i], s) + total(i, "lum") * MIX_LUM_STRENGTH * Math.max(0.2, base),
+    };
+  });
 }

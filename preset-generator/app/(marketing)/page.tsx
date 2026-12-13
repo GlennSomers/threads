@@ -19,11 +19,11 @@ const rows = panelRows(sample.sliders as Sliders);
 const FAQ = [
   {
     q: "Where do my photos go?",
-    a: "Nowhere. They're read in your browser and never uploaded. Each photo is measured on your device: how dark the darks are, where the middle sits, how bright the brights get, the contrast, the colour strength and the tint at each brightness. Only those numbers are saved, so you can come back to a look later. The photos themselves never leave your computer.",
+    a: "Nowhere. They're read in your browser and never uploaded. Each photo is measured on your device: how dark the darks are, where the middle sits, how bright the brights get, the contrast, the colour strength, the tint at each brightness and the average of each colour. Only those numbers are saved, so you can come back to a look later. The photos themselves never leave your computer.",
   },
   {
     q: "What is approximate?",
-    a: "The preset gets your shoot closer to the reference. It won't reproduce it exactly. The sliders come from measuring how your photos differ from the reference, using a simple model of what each slider does. The preview on the page uses that same model, and Lightroom's own engine will render a little differently. White balance and tint are left alone because they belong to each photo. The colour of the look comes from Color Grading instead, which sits on top of each photo's own white balance. That's why every slider is listed in plain English: you can see what moved and nudge it.",
+    a: "The preset gets your shoot closer to the reference. It won't reproduce it exactly. The sliders come from measuring how your photos differ from the reference, using a simple model of what each slider does. The preview on the page uses that same model, and Lightroom's own engine will render a little differently. White balance and tint are left alone because they belong to each photo. The colour of the look comes from the Color Mixer and Color Grading instead, which sit on top of each photo's own white balance. Give it two to five references in the same style and it separates the look from what's in the photos. That's why every slider is listed in plain English: you can see what moved and nudge it.",
   },
   {
     q: "Which Lightroom versions work?",

@@ -23,7 +23,7 @@ export default async function LooksPage() {
   return (
     <div>
       <h1 className="text-2xl font-semibold">Looks</h1>
-      <p className="mt-1 text-sm text-muted">Each look is a few numbers measured from one reference photo: its tones, colour strength and the tint of its darks, middles and brights. The photo itself was never uploaded.</p>
+      <p className="mt-1 text-sm text-muted">Each look is a few numbers measured from your reference photos: their tones, colour strength, the tint of their darks, middles and brights, and each colour. The photo itself was never uploaded.</p>
       {looks.length === 0 ? (
         <p className="mt-8 text-sm">No looks yet. A look is saved when you download a preset. <Link href="/generate" className="underline">Make one.</Link></p>
       ) : (
@@ -40,13 +40,14 @@ export default async function LooksPage() {
                   </div>
                 ) : <div className="h-8 w-24 rounded-md bg-ground" aria-hidden />}
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium">{l.name}</div>
+                  <div className="font-medium">{l.name}{isUsableLook(s) && (s.count ?? 1) > 1 ? ` · ${s.count} references` : ""}</div>
                   <div className="text-sm text-muted">
                     {isUsableLook(s)
                       ? `Darks ${pct(s.reference.p5)} · middle ${pct(s.reference.p50)} · brights ${pct(s.reference.p95)} · colour ${pct(s.reference.saturation)}` +
                         (s.reference.cast
                           ? ` · tint ${ZONES.map((z) => castText(castAt(s.reference.cast!, ZONE_CENTRE[z]))).join(" / ")}`
-                          : " · no tint measured, drop the reference in again for Color Grading")
+                          : " · no tint measured, drop the reference in again for Color Grading") +
+                        (s.version === 4 ? "" : " · no colours measured, drop the reference in again for the Color Mixer")
                       : "Made with an earlier version. Drop the reference photo in again to reuse it."}
                     {" · "}{formatDate(l.created_at)}
                   </div>

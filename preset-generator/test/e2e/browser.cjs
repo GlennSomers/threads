@@ -1,6 +1,8 @@
 // Browser test against a running app and local Supabase (see README, "Tests").
 // Signs in with a magic link from the local inbox, checks the empty state, makes a preset
-// from the sample reference and three selects, checks the panel matches the file, and
+// from two references (the sample reference and a select, so the look is a blend) and three
+// selects, checks the panel matches the file (sliders, Color Mixer, colour wheels), checks a
+// very different select gets a note, and
 // records every network request to prove no image leaves the browser.
 // Run: npm run dev in one terminal, then npm run test:e2e
 const { chromium } = require("playwright");
@@ -40,7 +42,7 @@ const IMAGE_MAGIC = [Buffer.from([0xff, 0xd8, 0xff]), Buffer.from("\x89PNG", "bi
   // Empty state.
   const emptyChecks = {
     "privacy note": await page.isVisible("text=Your photos never leave this browser."),
-    "reference drop zone": await page.isVisible("h2:text-is('Reference')"),
+    "reference drop zone": await page.isVisible("h2:text-is('References')"),
     "selects drop zone": await page.isVisible("h2:text-is('Selects')"),
     "good reference guide": await page.isVisible("text=What makes a good reference"),
   };
@@ -48,8 +50,9 @@ const IMAGE_MAGIC = [Buffer.from([0xff, 0xd8, 0xff]), Buffer.from("\x89PNG", "bi
   await page.screenshot({ path: S + "/empty.png", fullPage: true });
 
   const inputs = page.locator('input[type="file"]');
-  await inputs.nth(0).setInputFiles(F + "/reference.jpg");
+  await inputs.nth(0).setInputFiles([F + "/reference.jpg", F + "/select-1.jpg"]);
   await page.waitForSelector("text=reference.jpg");
+  console.log("two references in:", await page.locator("ul").first().locator("li").count() === 2);
   await page.locator('input[type="file"]').last().setInputFiles([1, 2, 3].map((i) => `${F}/select-${i}.jpg`));
   await page.waitForSelector("text=select-3.jpg");
   await page.click("text=Work out the sliders");
@@ -80,6 +83,13 @@ const IMAGE_MAGIC = [Buffer.from([0xff, 0xd8, 0xff]), Buffer.from("\x89PNG", "bi
   let match = true, rows = 0;
   for (const [key, shown] of panel) {
     rows++;
+    if (key.startsWith("mix:")) {
+      // Color Mixer rows show "Hue, Sat, Lum" as "+10, -12, 0".
+      const b = key.slice(4);
+      const got = [`HueAdjustment${b}`, `SaturationAdjustment${b}`, `LuminanceAdjustment${b}`].map((k) => fileValue(xml, k)).join(", ");
+      if (got !== shown) { match = false; console.log("MISMATCH", key, shown, got); }
+      continue;
+    }
     if (GRADE[key]) {
       const [hue, sat] = GRADE[key];
       const m = shown.match(/Hue (\d+), Sat (\d+)/);
@@ -91,7 +101,8 @@ const IMAGE_MAGIC = [Buffer.from([0xff, 0xd8, 0xff]), Buffer.from("\x89PNG", "bi
     const inFile = fileValue(xml, key);
     if (inFile !== shown) { match = false; console.log("MISMATCH", key, shown, inFile); }
   }
-  console.log(`panel matches file for all ${rows} rows (8 sliders, 3 colour wheels):`, match && rows === 11);
+  console.log(`panel matches file for all ${rows} rows (8 sliders, 8 mixer colours, 3 colour wheels):`, match && rows === 19);
+  if (rows !== 19) match = false;
   console.log("white balance keys in file:", /Temperature|crs:Tint|WhiteBalance/.test(xml));
 
   // Undo: switch Whites off, download again, it should be gone from the file.
@@ -104,15 +115,31 @@ const IMAGE_MAGIC = [Buffer.from([0xff, 0xd8, 0xff]), Buffer.from("\x89PNG", "bi
   const xml3 = await download("highlights-colour-off");
   console.log("after switching Highlights colour off -> in file:", /SplitToningHighlight/.test(xml3), "| shadow wheel still there:", /SplitToningShadowHue/.test(xml3));
 
+  // Same for a Color Mixer colour.
+  await page.click('input[aria-label="Include Oranges in the preset"]');
+  const xml4 = await download("oranges-off");
+  console.log("after switching Oranges off -> in file:", /AdjustmentOrange/.test(xml4), "| reds still there:", /SaturationAdjustmentRed/.test(xml4));
+
   // A file with no camera make gets a warning, not a rejection.
   await page.locator('input[type="file"]').last().setInputFiles(F + "/no-camera.jpg");
   await page.waitForSelector("text=no-camera.jpg");
   console.log("no-camera warning shown:", await page.isVisible("text=Phone or edited JPEG: results will be rougher"), "| selects now:", await page.locator("ul li img").count() - 1);
-  await page.screenshot({ path: S + "/warning.png", fullPage: false, clip: { x: 0, y: 0, width: 1280, height: 900 } });
+  await page.screenshot({ path: S + "/warning.png", fullPage: false });
+
+  // A select much duller than the rest gets a note under it.
+  await page.locator('input[type="file"]').last().setInputFiles(F + "/dull.jpg");
+  await page.waitForSelector("text=dull.jpg");
+  const notes = await page.locator("[data-outlier]").allInnerTexts();
+  console.log("odd select notes:", notes);
+  const oddOk = notes.length === 1 && /Much duller than the other selects/.test(notes[0]);
+  console.log("only the dull select is flagged:", oddOk);
+  if (!oddOk) match = false;
 
   await page.goto(`${APP}/history`);
   await page.click("summary:has-text('What this preset does')");
-  console.log("history shows panel:", await page.isVisible("[data-slider='Exposure2012']"), "| with colour wheels:", await page.isVisible("[data-slider='highlights']"));
+  console.log("history shows panel:", await page.isVisible("[data-slider='Exposure2012']"), "| with colour wheels:", await page.isVisible("[data-slider='highlights']"), "| with mixer:", await page.isVisible("[data-slider='mix:Red']"));
+  await page.goto(`${APP}/looks`);
+  console.log("looks shows the 2-reference look:", await page.isVisible("text=2 references"));
   await page.screenshot({ path: S + "/history2.png", fullPage: true });
 
   // No request may carry an image.

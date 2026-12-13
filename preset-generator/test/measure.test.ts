@@ -40,9 +40,10 @@ test("half black, half white: widest possible spread", () => {
   near(p.saturation, 0, 1e-6, "saturation (black pixels skipped, white has none)");
 });
 
-test("only the five numbers and the tint by brightness come back", () => {
+test("only the five numbers, the tint by brightness and the colour ranges come back", () => {
   const p = m("ramp.png");
-  assert.deepEqual(Object.keys(p).sort(), ["cast", "contrast", "p5", "p50", "p95", "saturation"]);
+  assert.deepEqual(Object.keys(p).sort(), ["cast", "contrast", "mix", "p5", "p50", "p95", "saturation"]);
+  assert.deepEqual(Object.keys(p.mix!).sort(), ["cover", "hue", "lum", "overlap", "sat"]);
   assert.deepEqual(Object.keys(p.cast!).sort(), ["cover", "x", "y"]);
   for (const k of ["x", "y", "cover"] as const) assert.equal(p.cast![k].length, TINT_BINS);
 });

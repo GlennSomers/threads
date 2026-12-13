@@ -1,4 +1,4 @@
-import { SLIDER_KEYS, ZONES, type Grade, type SliderKey, type Sliders, type Zone } from "./types.ts";
+import { BAND_CENTRE, BANDS, SLIDER_KEYS, ZONES, type Band, type Grade, type MixAdjust, type SliderKey, type Sliders, type Zone } from "./types.ts";
 
 export const LABELS: Record<SliderKey, string> = {
   Exposure2012: "Exposure",
@@ -99,4 +99,42 @@ export function castText(c: { x: number; y: number } | null) {
   if (len < 0.005) return "neutral";
   const hue = ((Math.atan2(c.y, c.x) * 180) / Math.PI + 360) % 360;
   return `${hueName(hue)} ${Math.max(1, Math.round(len * 100))}%`;
+}
+
+// ---------------------------------------------------------------------------
+// Color Mixer
+// ---------------------------------------------------------------------------
+
+const PLURAL: Record<Band, string> = {
+  Red: "reds", Orange: "oranges", Yellow: "yellows", Green: "greens", Aqua: "aquas", Blue: "blues", Purple: "purples", Magenta: "magentas",
+};
+const signed = (v: number) => (v > 0 ? "+" : "") + v;
+
+/** The neighbouring range a hue turn moves toward: + turns toward the next range round the wheel. */
+const toward = (b: Band, up: boolean) => {
+  const i = BANDS.indexOf(b), n = BANDS.length;
+  return PLURAL[BANDS[(i + (up ? 1 : n - 1)) % n]].slice(0, -1);
+};
+
+export type MixRow = { key: Band; label: string; display: string; text: string; hue: number; measured: boolean };
+
+/**
+ * One row per Color Mixer range: "Oranges H +10, S -12, L +5: turns them toward yellow, mutes them a
+ * little, brightens them a little". A range not in both photos: "not in both photos, left at 0".
+ */
+export function mixRows(mix: MixAdjust): MixRow[] {
+  return BANDS.map((b) => {
+    const a = mix[b];
+    const label = PLURAL[b][0].toUpperCase() + PLURAL[b].slice(1);
+    if (!a) return { key: b, label, display: "0, 0, 0", text: `${label} 0, 0, 0: not in both photos, so left at 0`, hue: BAND_CENTRE[b], measured: false };
+    const little = (v: number) => (Math.abs(v) < 20 ? " a little" : "");
+    const parts = [
+      a.hue && `turns them toward ${toward(b, a.hue > 0)}${little(a.hue)}`,
+      a.sat && `${a.sat > 0 ? "strengthens" : "mutes"} them${little(a.sat)}`,
+      a.lum && `${a.lum > 0 ? "brightens" : "darkens"} them${little(a.lum)}`,
+    ].filter(Boolean);
+    const display = `${signed(a.hue)}, ${signed(a.sat)}, ${signed(a.lum)}`;
+    const what = parts.length ? parts.join(", ") : "no change, the shoot already matches here";
+    return { key: b, label, display, text: `${label} ${display}: ${what}`, hue: BAND_CENTRE[b], measured: true };
+  });
 }

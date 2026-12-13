@@ -1,5 +1,5 @@
-import { chroma } from "./sliders.ts";
-import { TINT_BINS, type Cast, type Profile, type ShootProfile } from "./types.ts";
+import { bandWeights, chroma, hsvHue } from "./sliders.ts";
+import { BANDS, TINT_BINS, type Cast, type Mix, type ModelVersion, type Profile, type ShootProfile } from "./types.ts";
 
 /** Rec. 709 luma on sRGB-encoded values, 0..1. */
 export const luma = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -12,6 +12,12 @@ export function hsvSaturation(r: number, g: number, b: number) {
 
 // Near-black pixels have unstable saturation (sensor noise swings it 0..1), so they are skipped.
 const SAT_MIN_BRIGHTNESS = 0.04;
+// A pixel counts toward a Color Mixer range only if it has some colour: below this HSV
+// saturation, or this brightness, its hue is mostly noise. Above it, each pixel counts in
+// proportion to its saturation, so a muted pixel fades out smoothly instead of dropping out.
+export const MIX_MIN_SAT = 0.05;
+export const MIX_MIN_BRIGHTNESS = 0.1;
+const inMix = (r: number, g: number, b: number) => Math.max(r, g, b) > MIX_MIN_BRIGHTNESS && hsvSaturation(r, g, b) >= MIX_MIN_SAT;
 
 function percentile(hist: Uint32Array, total: number, q: number) {
   const target = q * total;
@@ -80,33 +86,57 @@ export function innerBox(data: Uint8ClampedArray | Uint8Array, width: number, he
  *
  * Tint at a level: the average tint (see chroma() in sliders.ts) of every pixel whose
  * luminance falls in it. Near-black pixels are skipped, as for saturation.
+ * Colour ranges: every pixel with some colour (MIX_MIN_SAT) counts toward the one or two
+ * Color Mixer ranges its hue sits between (bandWeights), weighted by its saturation, with its
+ * hue, saturation and luminance.
  * A white or black frame around the photo is left out (innerBox).
  */
 export function measure(data: Uint8ClampedArray | Uint8Array, width: number, height: number): Profile {
   if (width * height === 0) throw new Error("Empty image");
   const box = innerBox(data, width, height);
   const n = (box.right - box.left) * (box.bottom - box.top);
-  const hist = new Uint32Array(1024);
-  let sum = 0, sumSq = 0, satSum = 0, satN = 0;
-  const cn = new Array(TINT_BINS).fill(0), cx = new Array(TINT_BINS).fill(0), cy = new Array(TINT_BINS).fill(0);
   const boxW = box.right - box.left;
+  const at = (i: number) => ((box.top + Math.floor(i / boxW)) * width + box.left + (i % boxW)) * 4;
+
+  // Pass 1: the brightness histogram (for the percentiles), the mean and the spread.
+  const nb = BANDS.length;
+  const hist = new Uint32Array(1024);
+  let sum = 0, sumSq = 0;
   for (let i = 0; i < n; i++) {
-    const k = ((box.top + Math.floor(i / boxW)) * width + box.left + (i % boxW)) * 4;
-    const r = data[k] / 255, g = data[k + 1] / 255, b = data[k + 2] / 255;
-    const y = luma(r, g, b);
+    const k = at(i);
+    const y = luma(data[k] / 255, data[k + 1] / 255, data[k + 2] / 255);
     hist[Math.min(1023, Math.floor(y * 1024))]++;
     sum += y;
     sumSq += y * y;
-    if (Math.max(r, g, b) > SAT_MIN_BRIGHTNESS) {
-      const sat = hsvSaturation(r, g, b);
-      satSum += sat;
-      satN++;
-      const bin = Math.min(TINT_BINS - 1, Math.floor(y * TINT_BINS));
-      const c = chroma(r, g, b);
-      cn[bin]++; cx[bin] += c.x; cy[bin] += c.y;
+  }
+
+  // Pass 2: colour.
+  let satSum = 0, satN = 0;
+  const cn = new Array(TINT_BINS).fill(0), cx = new Array(TINT_BINS).fill(0), cy = new Array(TINT_BINS).fill(0);
+  const mw = new Array(nb).fill(0), mh = new Array(nb).fill(0), ms = new Array(nb).fill(0), ml = new Array(nb).fill(0);
+  const mo = new Array(nb).fill(0);
+  for (let i = 0; i < n; i++) {
+    const k = at(i);
+    const r = data[k] / 255, g = data[k + 1] / 255, b = data[k + 2] / 255;
+    if (Math.max(r, g, b) <= SAT_MIN_BRIGHTNESS) continue;
+    const y = luma(r, g, b);
+    const sat = hsvSaturation(r, g, b);
+    satSum += sat;
+    satN++;
+    const bin = Math.min(TINT_BINS - 1, Math.floor(y * TINT_BINS));
+    const c = chroma(r, g, b);
+    cn[bin]++; cx[bin] += c.x; cy[bin] += c.y;
+    if (inMix(r, g, b)) {
+      const pair = bandWeights(hsvHue(r, g, b));
+      for (const { band, weight, offset } of pair) {
+        const w = weight * sat;
+        mw[band] += w; mh[band] += w * offset; ms[band] += w * sat; ml[band] += w * y;
+      }
+      mo[pair[0].band] += pair[0].weight * pair[1].weight * sat;
     }
   }
   const mean = sum / n;
+  const per = (a: number[]) => a.map((v, i) => (mw[i] ? v / mw[i] : 0));
   return round({
     p5: percentile(hist, n, 0.05),
     p50: percentile(hist, n, 0.5),
@@ -114,6 +144,7 @@ export function measure(data: Uint8ClampedArray | Uint8Array, width: number, hei
     contrast: Math.sqrt(Math.max(0, sumSq / n - mean * mean)),
     saturation: satN ? satSum / satN : 0,
     cast: { x: cx.map((v, i) => (cn[i] ? v / cn[i] : 0)), y: cy.map((v, i) => (cn[i] ? v / cn[i] : 0)), cover: cn.map((v) => v / n) },
+    mix: { cover: mw.map((w) => w / n), hue: per(mh), sat: per(ms), lum: per(ml), overlap: mo.map((v) => v / n) },
   });
 }
 
@@ -121,6 +152,7 @@ const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
 const round = (p: Profile): Profile => ({
   p5: r4(p.p5), p50: r4(p.p50), p95: r4(p.p95), contrast: r4(p.contrast), saturation: r4(p.saturation),
   ...(p.cast && { cast: { x: p.cast.x.map(r4), y: p.cast.y.map(r4), cover: p.cast.cover.map(r4) } }),
+  ...(p.mix && { mix: { cover: p.mix.cover.map(r4), hue: p.mix.hue.map((h) => Math.round(h * 100) / 100), sat: p.mix.sat.map(r4), lum: p.mix.lum.map(r4), overlap: p.mix.overlap.map(r4) } }),
 });
 
 /** Averages the tint at each level, each photo weighted by how many of its pixels sit there. */
@@ -136,16 +168,38 @@ function averageCast(images: Profile[]): Cast | undefined {
   return out;
 }
 
-/** Averages the selects into one shoot profile. Every photo counts equally for tone and colour strength. */
+/** Averages each colour range, each photo weighted by how much of it is in that range. */
+function averageMix(images: Profile[]): Mix | undefined {
+  if (!images.every((p) => p.mix)) return undefined;
+  const out: Mix = { cover: [], hue: [], sat: [], lum: [], overlap: [] };
+  for (let i = 0; i < BANDS.length; i++) {
+    const cover = images.reduce((a, p) => a + p.mix!.cover[i], 0);
+    const avg = (k: "hue" | "sat" | "lum") => (cover ? images.reduce((a, p) => a + p.mix![k][i] * p.mix!.cover[i], 0) / cover : 0);
+    out.cover.push(cover / images.length);
+    out.hue.push(avg("hue")); out.sat.push(avg("sat")); out.lum.push(avg("lum"));
+    out.overlap.push(images.reduce((a, p) => a + p.mix!.overlap[i], 0) / images.length);
+  }
+  return out;
+}
+
+/** The model version a set of photos supports: the lowest any of them has. */
+export const profileVersion = (images: Profile[]): ModelVersion =>
+  images.every((p) => p.mix) ? 4 : images.every((p) => p.cast) ? 3 : 2;
+
+/**
+ * Averages several photos (the selects, or the references) into one profile.
+ * Every photo counts equally for tone and colour strength.
+ */
 export function averageProfiles(images: Profile[]): ShootProfile {
-  if (images.length === 0) throw new Error("No selects to average");
+  if (images.length === 0) throw new Error("No photos to average");
   const avg = (k: "p5" | "p50" | "p95" | "contrast" | "saturation") => images.reduce((a, p) => a + p[k], 0) / images.length;
   return {
-    version: images.every((p) => p.cast) ? 3 : 2,
+    version: profileVersion(images),
     count: images.length,
     average: round({
       p5: avg("p5"), p50: avg("p50"), p95: avg("p95"), contrast: avg("contrast"), saturation: avg("saturation"),
       cast: averageCast(images),
+      mix: averageMix(images),
     }),
     images,
   };

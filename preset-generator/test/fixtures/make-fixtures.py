@@ -63,4 +63,13 @@ for i in range(3):
     straight_out_of_camera(scene(i + 2)).save(f"{F}/sample/select-{i + 1}.jpg", quality=88, exif=exif("X-T5"))
 # Same scene, no camera data at all, like an edited export or a messaging-app copy.
 straight_out_of_camera(scene(5)).save(f"{F}/sample/no-camera.jpg", quality=88)
+# Same light, but nearly grey: much duller than the other selects, so the page flags it.
+def mute(im, k=0.3):
+    px = im.load(); w, h = im.size
+    for y in range(h):
+        for x in range(w):
+            r, g, b = px[x, y]; m = (r + g + b) / 3
+            px[x, y] = tuple(int(m + k * (c - m)) for c in (r, g, b))
+    return im
+mute(straight_out_of_camera(scene(6))).save(f"{F}/sample/dull.jpg", quality=88, exif=exif("X-T5"))
 print("fixtures written")

@@ -95,7 +95,7 @@ test("sample shoot: every value in the preset file matches the panel", () => {
   assert.doesNotMatch(xml, /Temperature|crs:Tint|WhiteBalance/);
   assert.match(xml, /crs:Version="16\.0"/);
   assert.match(xml, /Sample &amp; test/);
-  assert.match(lightroomVersion, /Lightroom Classic 13\+.*template v3/);
+  assert.match(lightroomVersion, /Lightroom Classic 13\+.*template v4/);
 });
 
 test("a switched-off slider is left out of the file", () => {
