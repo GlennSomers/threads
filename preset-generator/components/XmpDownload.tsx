@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { buildXmp, presetFileName, templateFromLightroomVersion } from "@/lib/xmp";
+import { saveFile } from "@/lib/browser/download";
 
 /** Downloads the stored preset file. If storage misses it, rebuilds it from the saved sliders and template. */
 export default function XmpDownload({ filePath, lightroomVersion, name, values }: {
@@ -17,13 +18,9 @@ export default function XmpDownload({ filePath, lightroomVersion, name, values }
     }
     if (!blob) {
       const { xml } = buildXmp(name, values, lightroomVersion ? templateFromLightroomVersion(lightroomVersion) : undefined);
-      blob = new Blob([xml], { type: "application/rdf+xml" });
+      blob = new Blob([xml]);
     }
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = presetFileName(name);
-    a.click();
-    URL.revokeObjectURL(a.href);
+    saveFile(presetFileName(name), blob);
     setBusy(false);
   }
   return (

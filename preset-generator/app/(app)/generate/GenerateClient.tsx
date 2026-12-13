@@ -14,6 +14,7 @@ import {
 import { isUsableLook, type LookRow, type StoredSliders } from "@/lib/db";
 import { createClient } from "@/lib/supabase/client";
 import { buildXmp, presetFileName, presetValues } from "@/lib/xmp";
+import { saveFile } from "@/lib/browser/download";
 
 const MIN_SELECTS = 3;
 const MAX_SELECTS = 8;
@@ -168,12 +169,7 @@ export default function GenerateClient({ looks: initialLooks, initialLookId }: {
     const name = presetName.trim() || "Preset";
     const values = presetValues(result.computed, result.grade, off);
     const { xml, lightroomVersion } = buildXmp(name, values);
-    const blob = new Blob([xml], { type: "application/rdf+xml" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = presetFileName(name);
-    a.click();
-    URL.revokeObjectURL(a.href);
+    saveFile(presetFileName(name), xml);
 
     // Save the numbers, the sliders and the file. Never a photo.
     let useLookId = savedLook?.id ?? (refLook && refLook.photoId === reference?.id ? refLook.lookId : null);
