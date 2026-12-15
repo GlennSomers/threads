@@ -385,14 +385,53 @@ export const tintToRgb = (x: number, y: number) =>
 /**
  * How much each wheel covers a tone. They overlap, as Lightroom's do with Blending at its default 50.
  * Fitted to Lightroom with one wheel at a time on a phone photo: the midtones wheel peaks at 0.5
- * and is half gone by 0.25 and 0.75; the highlights wheel already shows at 0.3 and is a third of
- * the way at 0.5. The shadows wheel is taken to mirror the highlights wheel.
+ * and is half gone by 0.25 and 0.75. The highlights wheel (two tests, Hue 210 Sat 50 and Hue 223
+ * Sat 27) rises slowly and late: about a third of its full tint at 0.55, half at 0.65, full by
+ * 0.85. The shadows wheel is taken to mirror the highlights wheel.
  */
+const lateRise = (t: number) => Math.min(1, Math.max(0, t)) ** 1.8;
 export const ZONE_WEIGHT: Record<Zone, (v: number) => number> = {
-  shadows: (v) => 1 - smoothstep(0.1, 0.75, v),
+  shadows: (v) => lateRise((0.85 - v) / 0.7),
   midtones: (v) => bell(v, 0.5, 0.22),
-  highlights: (v) => smoothstep(0.25, 0.9, v),
+  highlights: (v) => lateRise((v - 0.15) / 0.7),
 };
+
+/**
+ * The tint one wheel adds per unit of saturation, by its hue (0..359).
+ * Lightroom picks a wheel's hue in its own wide working space (ProPhoto, linear), not in the
+ * photo's sRGB. So on screen the hues bend: wheel 110 lands at 128 in sRGB terms, 210 at 195 and
+ * 223 at 208, and the strength changes with hue too. Lightroom matched all three within 4 degrees
+ * and the strength within 4%. The table runs a small tint of each hue through ProPhoto to sRGB,
+ * scaled so the two calibration hues (110 and 210) average 1.
+ */
+export const WHEEL_TINT: Tint[] = (() => {
+  // Linear ProPhoto (D50) to linear sRGB (D65), Bradford adapted. Rows add to 1, so grey stays grey.
+  const m = [
+    [2.03408, -0.72733, -0.30674],
+    [-0.22881, 1.23173, -0.00292],
+    [-0.00857, -0.15329, 1.16186],
+  ];
+  const raw = Array.from({ length: 360 }, (_, h) => {
+    const [r, g, b] = hsvToRgb(h, 1, 1);
+    const mean = (r + g + b) / 3, d = [r - mean, g - mean, b - mean];
+    const [sr, sg, sb] = m.map((row) => row[0] * d[0] + row[1] * d[1] + row[2] * d[2]);
+    return { x: sr - (sg + sb) / 2, y: (Math.sqrt(3) / 2) * (sg - sb) };
+  });
+  const unit = (Math.hypot(raw[110].x, raw[110].y) + Math.hypot(raw[210].x, raw[210].y)) / 2;
+  return raw.map((t) => ({ x: t.x / unit, y: t.y / unit }));
+})();
+const wheelTint = (hue: number) => WHEEL_TINT[((Math.round(hue) % 360) + 360) % 360];
+
+/** The wheel hue whose tint points closest to (x, y), and how long that tint is per unit of saturation. */
+export function wheelFor(x: number, y: number) {
+  const want = Math.atan2(y, x);
+  let best = 0, gap = Infinity;
+  WHEEL_TINT.forEach((t, h) => {
+    const d = Math.abs(((Math.atan2(t.y, t.x) - want + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
+    if (d < gap) { gap = d; best = h; }
+  });
+  return { hue: best, reach: Math.hypot(WHEEL_TINT[best].x, WHEEL_TINT[best].y) };
+}
 /** Lightroom tints near-white much less (at 0.97 about a third as much): the tint fades out from WHITE_GUARD to 1. */
 const WHITE_GUARD = 0.88;
 const whiteGuard = (v: number) => 1 - 0.75 * smoothstep(WHITE_GUARD, 1, v);
@@ -444,9 +483,9 @@ export function gradeTint(v: number, g: Grade): Tint {
   let x = 0, y = 0;
   for (const z of ZONES) {
     if (!g[z].sat) continue;
-    const a = (g[z].hue * Math.PI) / 180, amt = ZONE_WEIGHT[z](v) * whiteGuard(v) * (g[z].sat / 100) * GRADE_STRENGTH;
-    x += amt * Math.cos(a);
-    y += amt * Math.sin(a);
+    const t = wheelTint(g[z].hue), amt = ZONE_WEIGHT[z](v) * whiteGuard(v) * (g[z].sat / 100) * GRADE_STRENGTH;
+    x += amt * t.x;
+    y += amt * t.y;
   }
   return { x, y };
 }
@@ -521,9 +560,9 @@ export function mapGrade(ref: Profile, shoot: Profile, s: Sliders, mix?: MixAdju
   const gy = solve(w, need.map((n) => n.y));
   const grade = zeroGrade();
   ZONES.forEach((z, i) => {
-    const sat = Math.min(GRADE_MAX_SAT, (Math.hypot(gx[i], gy[i]) / GRADE_STRENGTH) * 100);
+    const { hue, reach } = wheelFor(gx[i], gy[i]);
+    const sat = Math.min(GRADE_MAX_SAT, (Math.hypot(gx[i], gy[i]) / (GRADE_STRENGTH * reach)) * 100);
     if (sat < GRADE_DEAD_ZONE) return;
-    const hue = Math.round(((Math.atan2(gy[i], gx[i]) * 180) / Math.PI + 360) % 360) % 360;
     grade[z] = { hue, sat: Math.round(sat) };
   });
   return grade;

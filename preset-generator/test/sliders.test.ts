@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { adjust } from "../lib/preset/adjust.ts";
 import { panelRows } from "../lib/preset/explain.ts";
 import { averageProfiles, measure } from "../lib/preset/measure.ts";
-import { castAt, CLAMPS, GRADE_MAX_SAT, mapGrade, mapSliders, predict, predictCast, satCurve, ZONE_CENTRE, zeroGrade } from "../lib/preset/sliders.ts";
+import { castAt, CLAMPS, GRADE_MAX_SAT, gradeTint, mapGrade, mapSliders, predict, predictCast, satCurve, wheelFor, WHEEL_TINT, ZONE_CENTRE, ZONE_WEIGHT, zeroGrade } from "../lib/preset/sliders.ts";
 import { gradeRows } from "../lib/preset/explain.ts";
 import { GRADE_CRS, SLIDER_KEYS, ZONES, type Grade, type Profile, type Sliders } from "../lib/preset/types.ts";
 import { buildXmp, presetValues } from "../lib/xmp/index.ts";
@@ -240,4 +240,19 @@ test("Vibrance down follows Lightroom: -50 halves faint colours and takes strong
   const s: Sliders = { Exposure2012: 0, Contrast2012: 0, Highlights2012: 0, Shadows2012: 0, Whites2012: 0, Blacks2012: 0, Vibrance: -50, Saturation: 0 };
   assert.ok(Math.abs(satCurve(0.1, s) / 0.1 - 0.5) < 0.03);
   assert.ok(Math.abs(satCurve(0.7, s) / 0.7 - 0.63) < 0.03);
+});
+
+test("Color Grading hues bend the way Lightroom's do (its wheels live in ProPhoto)", () => {
+  // Lightroom, one wheel at a time on a phone photo: where each wheel hue landed on screen.
+  const landed: [string, number, number][] = [["midtones", 110, 124], ["highlights", 210, 194], ["highlights", 223, 207]];
+  for (const [zone, hue, seen] of landed) {
+    const g = { ...zeroGrade(), [zone]: { hue, sat: 30 } } as Grade;
+    const t = gradeTint(zone === "midtones" ? 0.5 : 0.85, g);
+    const angle = ((Math.atan2(t.y, t.x) * 180) / Math.PI + 360) % 360;
+    assert.ok(Math.abs(angle - seen) <= 6, `wheel ${hue} lands at ${angle.toFixed(0)}, Lightroom ${seen}`);
+  }
+  // Picking a wheel for a tint gives back the hue that makes it.
+  for (const h of [0, 34, 72, 110, 180, 223, 300]) assert.equal(wheelFor(WHEEL_TINT[h].x, WHEEL_TINT[h].y).hue, h);
+  // The highlights wheel rises late: about a third of its tint at 0.55.
+  assert.ok(Math.abs(ZONE_WEIGHT.highlights(0.55) - 0.36) < 0.05);
 });
