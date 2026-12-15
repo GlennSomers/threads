@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { adjust } from "../lib/preset/adjust.ts";
 import { panelRows } from "../lib/preset/explain.ts";
 import { averageProfiles, measure } from "../lib/preset/measure.ts";
-import { castAt, CLAMPS, GRADE_MAX_SAT, mapGrade, mapSliders, predict, predictCast, ZONE_CENTRE, zeroGrade } from "../lib/preset/sliders.ts";
+import { castAt, CLAMPS, GRADE_MAX_SAT, mapGrade, mapSliders, predict, predictCast, satCurve, ZONE_CENTRE, zeroGrade } from "../lib/preset/sliders.ts";
 import { gradeRows } from "../lib/preset/explain.ts";
 import { GRADE_CRS, SLIDER_KEYS, ZONES, type Grade, type Profile, type Sliders } from "../lib/preset/types.ts";
 import { buildXmp, presetValues } from "../lib/xmp/index.ts";
@@ -234,4 +234,10 @@ test("a shoot whose tones already match gets no tone sliders fighting each other
   for (const k of ["Contrast2012", "Highlights2012", "Shadows2012", "Whites2012", "Blacks2012"] as const)
     assert.ok(Math.abs(s[k]) <= 5, `${k} ${s[k]}`);
   assert.ok(Math.abs(s.Exposure2012) <= 0.15, `Exposure ${s.Exposure2012}`);
+});
+
+test("Vibrance down follows Lightroom: -50 halves faint colours and takes strong ones to about x0.63", () => {
+  const s: Sliders = { Exposure2012: 0, Contrast2012: 0, Highlights2012: 0, Shadows2012: 0, Whites2012: 0, Blacks2012: 0, Vibrance: -50, Saturation: 0 };
+  assert.ok(Math.abs(satCurve(0.1, s) / 0.1 - 0.5) < 0.03);
+  assert.ok(Math.abs(satCurve(0.7, s) / 0.7 - 0.63) < 0.03);
 });

@@ -154,14 +154,22 @@ export function toneCurve(v: number, s: Sliders) {
 }
 
 /**
- * Saturation scales every colour by the same factor (Lightroom: +50 gave x1.5, short of clipping).
- * Vibrance scales muted colours more than strong ones: a colour at saturation s gets
- * (1 + VIBRANCE_STRENGTH x vibrance x (1 - s)). In Lightroom +50 gave about x1.25 to muted
- * colours and x1.1 at 0.7: about 0.6 of a plain (1 - s) rule.
+ * Saturation scales every colour by the same factor (Lightroom: +50 gave x1.5, short of clipping,
+ * and -50 gave x0.5).
+ * Vibrance works differently each way. A colour at saturation s gets vibranceFactor(s, vibrance):
+ *  - up: 1 + VIBRANCE_STRENGTH x vibrance x (1 - s). In Lightroom +50 gave about x1.25 to muted
+ *    colours and x1.1 at 0.7: about 0.6 of a plain (1 - s) rule.
+ *  - down: 1 + vibrance x (VIBRANCE_CUT.all + VIBRANCE_CUT.muted x (1 - s)). Much stronger: in
+ *    Lightroom -50 took faint colours (s 0.1) to x0.5 and strong ones (s 0.7) to x0.63.
  */
 export const VIBRANCE_STRENGTH = 0.6;
+export const VIBRANCE_CUT = { all: 0.61, muted: 0.43 };
+export function vibranceFactor(sat: number, vibrance: number) {
+  const v = vibrance / 100;
+  return v >= 0 ? 1 + VIBRANCE_STRENGTH * v * (1 - sat) : Math.max(0, 1 + v * (VIBRANCE_CUT.all + VIBRANCE_CUT.muted * (1 - sat)));
+}
 export function satCurve(sat: number, s: Sliders) {
-  return clamp(sat * (1 + s.Saturation / 100) * (1 + VIBRANCE_STRENGTH * (s.Vibrance / 100) * (1 - sat)), 0, 1);
+  return clamp(sat * (1 + s.Saturation / 100) * vibranceFactor(sat, s.Vibrance), 0, 1);
 }
 
 /**
@@ -265,7 +273,8 @@ const zero = (): Sliders => ({
  *    Shadows and Blacks at p5, Contrast for the spread) instead of two sliders cancelling out.
  * 3. Vibrance and Saturation each take half the change in mean saturation (in ratio terms):
  *    k = sqrt(reference / shoot), Saturation = (k - 1) * 100,
- *    Vibrance = (k - 1) / (VIBRANCE_STRENGTH * (1 - shoot saturation)) * 100.
+ *    Vibrance = (k - 1) / (VIBRANCE_STRENGTH * (1 - shoot saturation)) * 100 going up, and
+ *    (k - 1) / (VIBRANCE_CUT.all + VIBRANCE_CUT.muted * (1 - shoot saturation)) * 100 going down.
  *
  * Every value is clamped (CLAMPS), small values go to 0 (DEAD_ZONE), Exposure keeps two
  * decimals and the rest are whole numbers, as Lightroom shows them.
@@ -321,7 +330,8 @@ export function mapSliders(ref: Profile, shoot: Profile): Sliders {
     const toned = shoot.saturation * toneSatFactor(shoot, s);
     const k = Math.sqrt(ref.saturation / toned);
     s.Saturation = finish("Saturation", (k - 1) * 100);
-    s.Vibrance = finish("Vibrance", ((k - 1) / (VIBRANCE_STRENGTH * Math.max(0.05, 1 - toned))) * 100);
+    const reach = k >= 1 ? VIBRANCE_STRENGTH * Math.max(0.05, 1 - toned) : VIBRANCE_CUT.all + VIBRANCE_CUT.muted * (1 - toned);
+    s.Vibrance = finish("Vibrance", ((k - 1) / reach) * 100);
   }
   return s;
 }
