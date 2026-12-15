@@ -77,3 +77,11 @@ Exception: `agent-reach` keeps its settings, cookies and API keys in `~/.agent-r
 ## Replies to Glenn
 
 Write every chat reply to Glenn using the rules in `.claude/skills/straight-talk/SKILL.md`, whether or not he typed the command. This covers Claude's own messages: updates, answers, summaries and questions. It does not change how his posts are written, which still follow the sections above.
+
+## Lightroom Preset Generator
+
+- The app lives in `preset-generator/` (Next.js, Tailwind, Supabase). Setup, local Supabase and Vercel steps are in `preset-generator/README.md`.
+- The database schema is `preset-generator/supabase/migrations/`. Add new migrations, never edit a shipped one.
+- Preset templates in `preset-generator/lib/xmp/templates/` are versioned. Never edit a shipped template: add the next version.
+- Photos are never uploaded or stored. Only measured numbers go to Supabase.
+- `/` is the landing page with the waitlist (`app/(marketing)/`). The app screens are in `app/(app)/`.

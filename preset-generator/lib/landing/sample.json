@@ -1,0 +1,26 @@
+{
+  "sliders": {
+    "Exposure2012": 1.25,
+    "Contrast2012": 43,
+    "Highlights2012": -38,
+    "Shadows2012": -25,
+    "Whites2012": -7,
+    "Blacks2012": -42,
+    "Vibrance": 47,
+    "Saturation": 40
+  },
+  "reference": {
+    "p5": 0.1019,
+    "p50": 0.4412,
+    "p95": 0.976,
+    "contrast": 0.3006,
+    "saturation": 0.1516
+  },
+  "shoot": {
+    "p5": 0.1688,
+    "p50": 0.3035,
+    "p95": 0.6479,
+    "contrast": 0.1464,
+    "saturation": 0.0736
+  }
+}
