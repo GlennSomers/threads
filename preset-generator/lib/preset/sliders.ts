@@ -25,6 +25,7 @@ import {
   BAND_CENTRE, BANDS, TINT_BINS, ZONES,
   type Band, type BandAdjust, type Cast, type Grade, type MixAdjust, type Profile, type Sliders, type Tint, type Zone,
 } from "./types.ts";
+import { luma } from "./measure.ts";
 
 export const WHITE_BALANCE_NOTE =
   "White balance and tint are left alone. They belong to each photo: the light changes from frame to frame, " +
@@ -69,24 +70,76 @@ const bell = (x: number, centre: number, width: number) => Math.exp(-(((x - cent
 export const toLinear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
 export const toSrgb = (v: number) => (v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055);
 
-/** Exposure: multiplies the light by 2^stops, as a camera exposure change would. */
-export const applyExposure = (v: number, stops: number) => toSrgb(Math.min(1, toLinear(v) * 2 ** stops));
-
-/** Contrast: stretches tones away from (or squeezes them toward) the middle, 0.5. +100 doubles the spread. */
-export const CONTRAST_PIVOT = 0.5;
-export const applyContrast = (v: number, contrast: number) =>
-  clamp(CONTRAST_PIVOT + (v - CONTRAST_PIVOT) * (1 + contrast / 100), 0, 1);
+// The tone model is fitted to Lightroom, one slider at a time, on a phone photo (a fridge
+// shot with tones from black to clipped white): Exposure +1, Contrast +50, Highlights -50,
+// Shadows +50, Whites +50, Blacks -50, Vibrance +50 and Saturation +50, each compared pixel
+// by pixel with the untouched photo. Each slider is taken to act in proportion to its value and
+// the same way up as down (only one value of each was tested), so other values are estimates.
 
 /**
- * Highlights, Shadows, Whites, Blacks: each adds to the tones in its own range.
- * At +100 a tone fully in range moves by STRENGTH (0.20 = a fifth of the scale).
+ * Exposure: multiplies the light, then rolls off the brights as Lightroom does. In Lightroom
+ * +1 lifted the midtones by 0.2, more than one camera stop, and the brights much less.
+ * Fitted: the light is multiplied by 2^(stops x EXPOSURE_GAIN), then eased toward white
+ * (EXPOSURE_SHOULDER). Matches Lightroom within 0.015 at every tone.
  */
-export const STRENGTH = { highlights: 0.2, shadows: 0.2, whites: 0.12, blacks: 0.12 };
+export const EXPOSURE_GAIN = 1.55;
+export const EXPOSURE_SHOULDER = 0.975;
+export const applyExposure = (v: number, stops: number) => {
+  if (!stops) return v;
+  const g = 2 ** (stops * EXPOSURE_GAIN), l = toLinear(v);
+  return toSrgb(clamp((l * g) / (1 + EXPOSURE_SHOULDER * (g - 1) * l), 0, 1));
+};
+
+/** A shift by tone, read off Lightroom at the tones listed: linear in between, flat past the ends. */
+const table = (points: [number, number][]) => (v: number) => {
+  if (v <= points[0][0]) return points[0][1];
+  for (let i = 1; i < points.length; i++) {
+    const [x1, y1] = points[i];
+    if (v <= x1) {
+      const [x0, y0] = points[i - 1];
+      return y0 + ((v - x0) / (x1 - x0)) * (y1 - y0);
+    }
+  }
+  return points[points.length - 1][1];
+};
+const TONES = [0.015, 0.082, 0.125, 0.174, 0.229, 0.271, 0.322, 0.379, 0.428, 0.477, 0.522, 0.578, 0.623, 0.675, 0.724, 0.774, 0.825, 0.868, 0.922, 0.996];
+const at = (shifts: number[], scale: number) => table(TONES.map((t, i) => [t, shifts[i] * scale]));
+
+/**
+ * What each slider at +100 adds at each tone (Lightroom's measured shift at 50, doubled;
+ * Highlights and Blacks were measured at -50, so the sign is turned round).
+ * Contrast is an S-curve about 0.57: it darkens the darks most at 0.25 and lifts the brights
+ * most at 0.78, and leaves black and white alone.
+ */
+export const SHIFT_AT_100 = {
+  contrast: at([-0.009, -0.036, -0.043, -0.049, -0.055, -0.055, -0.053, -0.047, -0.039, -0.029, -0.014, 0.005, 0.018, 0.029, 0.036, 0.039, 0.037, 0.032, 0.021, 0], 2),
+  highlights: at([0, -0.004, -0.008, -0.012, -0.016, -0.019, -0.023, -0.028, -0.032, -0.036, -0.045, -0.062, -0.071, -0.078, -0.083, -0.087, -0.09, -0.089, -0.085, -0.043], -2),
+  shadows: at([0.029, 0.057, 0.072, 0.072, 0.056, 0.056, 0.046, 0.041, 0.039, 0.035, 0.031, 0.027, 0.024, 0.021, 0.018, 0.013, 0.01, 0.007, 0.003, 0], 2),
+  whites: at([0, 0, 0.002, 0.004, 0.007, 0.009, 0.013, 0.018, 0.024, 0.03, 0.036, 0.042, 0.046, 0.051, 0.054, 0.056, 0.059, 0.058, 0.046, 0.004], 2),
+  blacks: at([-0.015, -0.062, -0.058, -0.052, -0.048, -0.044, -0.039, -0.035, -0.032, -0.031, -0.027, -0.023, -0.019, -0.016, -0.012, -0.011, -0.008, -0.005, -0.004, -0.003], -2),
+};
+
+/** Contrast: Lightroom's S-curve (SHIFT_AT_100.contrast), in proportion to the slider. */
+export const applyContrast = (v: number, contrast: number) => clamp(v + (contrast / 100) * SHIFT_AT_100.contrast(v), 0, 1);
+
+/**
+ * Highlights, Shadows, Whites, Blacks: each adds its measured shift. They reach much further
+ * than their names say: Shadows +50 still lifts 0.6 by 0.024, Highlights -50 already pulls 0.4
+ * down by 0.03. STRENGTH is each one's largest shift at +100 and RANGE its shape (0..1), which
+ * the mapping uses to see how far a slider moves a given tone.
+ */
+const peak = (f: (v: number) => number) => Math.max(...TONES.map(f));
+export const STRENGTH = {
+  highlights: peak(SHIFT_AT_100.highlights),
+  shadows: peak(SHIFT_AT_100.shadows),
+  whites: peak(SHIFT_AT_100.whites),
+  blacks: peak(SHIFT_AT_100.blacks),
+};
 export const RANGE = {
-  highlights: (v: number) => bell(v, 0.75, 0.2), // bright tones, centred on 75%
-  shadows: (v: number) => bell(v, 0.25, 0.2), // dark tones, centred on 25%
-  whites: (v: number) => smoothstep(0.7, 1, v), // the top end
-  blacks: (v: number) => 1 - smoothstep(0, 0.3, v), // the bottom end
+  highlights: (v: number) => SHIFT_AT_100.highlights(v) / STRENGTH.highlights,
+  shadows: (v: number) => SHIFT_AT_100.shadows(v) / STRENGTH.shadows,
+  whites: (v: number) => SHIFT_AT_100.whites(v) / STRENGTH.whites,
+  blacks: (v: number) => SHIFT_AT_100.blacks(v) / STRENGTH.blacks,
 };
 
 /** The full tone model: Exposure, then Contrast, then the four range sliders. */
@@ -101,11 +154,75 @@ export function toneCurve(v: number, s: Sliders) {
 }
 
 /**
- * Saturation scales every colour by the same factor. Vibrance scales muted colours
- * more than strong ones: a colour at saturation s gets (1 + vibrance * (1 - s)).
+ * Saturation scales every colour by the same factor (Lightroom: +50 gave x1.5, short of clipping).
+ * Vibrance scales muted colours more than strong ones: a colour at saturation s gets
+ * (1 + VIBRANCE_STRENGTH x vibrance x (1 - s)). In Lightroom +50 gave about x1.25 to muted
+ * colours and x1.1 at 0.7: about 0.6 of a plain (1 - s) rule.
  */
+export const VIBRANCE_STRENGTH = 0.6;
 export function satCurve(sat: number, s: Sliders) {
-  return clamp(sat * (1 + s.Saturation / 100) * (1 + (s.Vibrance / 100) * (1 - sat)), 0, 1);
+  return clamp(sat * (1 + s.Saturation / 100) * (1 + VIBRANCE_STRENGTH * (s.Vibrance / 100) * (1 - sat)), 0, 1);
+}
+
+/**
+ * Lightroom's tone sliders change colour strength too. Exposure, Contrast, Whites and Blacks act
+ * on R, G and B one by one: in Lightroom Exposure +1 muted colours to x0.78, Contrast +50 lifted
+ * them to x1.18, Blacks -50 to x1.16, and the same curve run on each channel gives x0.76, x1.18,
+ * x1.17. Highlights and Shadows act on brightness alone (x1.05 and x0.96 in Lightroom), so they
+ * move R, G and B together. channelCurve is the part that runs on each channel.
+ */
+export const channelCurve = (v: number, s: Sliders) => toneCurve(v, { ...s, Highlights2012: 0, Shadows2012: 0 });
+
+/**
+ * One pixel through the tone sliders. `part` (channelCurve) runs on each channel, but only for
+ * the colour strength it gives: Lightroom kept every hue within half a degree, where running the
+ * curve on each channel turns some by 1 to 2. So the pixel keeps its own hue, takes that colour
+ * strength, lands its luminance on part(luminance), then Highlights and Shadows scale R, G and B
+ * together up to full(luminance) (toneCurve). Its luminance always lands on toneCurve.
+ */
+export function toneRgb(r: number, g: number, b: number, part: (v: number) => number, full: (v: number) => number): [number, number, number] {
+  const y = luma(r, g, b), yf = full(y);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  if (max - min < 1e-5 || y < 1e-5) return [yf, yf, yf];
+  const c = [part(r), part(g), part(b)];
+  const cmax = Math.max(c[0], c[1], c[2]);
+  const sat = cmax > 1e-5 ? (cmax - Math.min(c[0], c[1], c[2])) / cmax : 0;
+  const unit = hsvToRgb(hsvHue(r, g, b), sat, 1);
+  const k = yf / Math.max(1e-5, luma(unit[0], unit[1], unit[2]));
+  return [Math.min(1, unit[0] * k), Math.min(1, unit[1] * k), Math.min(1, unit[2] * k)];
+}
+
+/** HSV to RGB, all 0..1 except hue in degrees. */
+export function hsvToRgb(h: number, s: number, v: number): [number, number, number] {
+  const f = (n: number) => {
+    const k = (n + h / 60) % 6;
+    return v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
+  };
+  return [f(5), f(3), f(1)];
+}
+
+/** How much the tone sliders alone scale the colour strength of a colour at this hue, saturation and luminance. */
+export function toneSatAt(hue: number, sat: number, lum: number, s: Sliders) {
+  const sa = clamp(sat, 0.02, 0.95);
+  const unit = hsvToRgb(hue, sa, 1), V = Math.min(1, clamp(lum, 0.02, 0.98) / luma(unit[0], unit[1], unit[2]));
+  const [r, g, b] = toneRgb(unit[0] * V, unit[1] * V, unit[2] * V, (v) => channelCurve(v, s), (v) => toneCurve(v, s));
+  const max = Math.max(r, g, b);
+  return max < 1e-4 ? 1 : (max - Math.min(r, g, b)) / max / sa;
+}
+
+/**
+ * How much the tone sliders alone scale the shoot's colour strength: colours at its average
+ * saturation, in six hues, at its p5, p50 (counted twice) and p95.
+ */
+export function toneSatFactor(shoot: Profile, s: Sliders) {
+  let acc = 0, n = 0;
+  for (const [v, w] of [[shoot.p5, 1], [shoot.p50, 2], [shoot.p95, 1]] as const) {
+    for (let h = 0; h < 360; h += 60) {
+      acc += w * toneSatAt(h, shoot.saturation, v, s);
+      n += w;
+    }
+  }
+  return acc / n;
 }
 
 // ---------------------------------------------------------------------------
@@ -136,18 +253,16 @@ const zero = (): Sliders => ({
 /**
  * Works out the eight sliders from the reference and the averaged shoot.
  *
- * 1. Exposure and Contrast, solved together in three rounds:
- *    - Contrast = (reference spread / shoot spread after exposure - 1) * 100.
- *      Exposure also widens or narrows the spread, so the shoot spread is scaled by
- *      the exposure curve's slope at the shoot's middle tone.
- *    - Exposure = log2(linear light of target middle / linear light of shoot middle).
- *      The target is the middle tone that lands on the reference's p50 once Contrast
- *      has stretched around 0.5.
- * 2. Highlights and Whites close the remaining gap at p95. Shadows and Blacks close it at p5.
+ * 1 and 2 are solved together in six rounds, as each moves the other's tones.
+ * 1. Exposure and Contrast:
+ *    - Exposure: the value that puts the shoot's p50 on the reference's p50, with this Contrast.
+ *    - Contrast: the value that makes the shoot's spread match the reference's. The spread
+ *      grows with the curve's slope between the shoot's p5 and p95.
+ * 2. Highlights and Whites close the gap Exposure and Contrast leave at p95. Shadows and Blacks close it at p5.
  *    Each slider = (its share of the gap) / (its strength * its weight at that tone) * 100.
  * 3. Vibrance and Saturation each take half the change in mean saturation (in ratio terms):
  *    k = sqrt(reference / shoot), Saturation = (k - 1) * 100,
- *    Vibrance = (k - 1) / (1 - shoot saturation) * 100.
+ *    Vibrance = (k - 1) / (VIBRANCE_STRENGTH * (1 - shoot saturation)) * 100.
  *
  * Every value is clamped (CLAMPS), small values go to 0 (DEAD_ZONE), Exposure keeps two
  * decimals and the rest are whole numbers, as Lightroom shows them.
@@ -155,36 +270,53 @@ const zero = (): Sliders => ({
 export function mapSliders(ref: Profile, shoot: Profile): Sliders {
   const s = zero();
 
-  // 1. Exposure and Contrast.
-  let exposure = 0, contrast = 0;
-  for (let round = 0; round < 3; round++) {
-    const target = clamp(CONTRAST_PIVOT + (ref.p50 - CONTRAST_PIVOT) / (1 + contrast / 100), 0.01, 0.99);
-    exposure = clamp(Math.log2(toLinear(target) / Math.max(1e-4, toLinear(shoot.p50))), -CLAMPS.Exposure2012, CLAMPS.Exposure2012);
-    const h = 0.01;
-    const slope = (applyExposure(Math.min(1, shoot.p50 + h), exposure) - applyExposure(Math.max(0, shoot.p50 - h), exposure)) / (2 * h);
-    const spread = shoot.contrast * slope;
-    contrast = spread > 1e-3 ? clamp((ref.contrast / spread - 1) * 100, -CLAMPS.Contrast2012, CLAMPS.Contrast2012) : 0;
-  }
-  s.Exposure2012 = finish("Exposure2012", exposure, 2);
-  s.Contrast2012 = finish("Contrast2012", contrast);
-
-  // 2. The four range sliders, from where p95 and p5 land after Exposure and Contrast.
-  const hi = toneCurve(shoot.p95, s);
-  const lo = toneCurve(shoot.p5, s);
-  const gapHi = ref.p95 - hi;
-  const gapLo = ref.p5 - lo;
+  // 1 and 2 are solved in turns: the range sliders reach into the midtones (as Lightroom's do),
+  // so they move p50 and the spread, and Exposure and Contrast move p5 and p95.
+  // Exposure and Contrast are measured curves, not formulas, so each is solved by bisection
+  // (both only rise with their slider) with the range sliders as they stand.
+  const width = shoot.p95 - shoot.p5;
+  const spread = (t: Sliders) =>
+    width > 0.01 ? (shoot.contrast * (toneCurve(shoot.p95, t) - toneCurve(shoot.p5, t))) / width : shoot.contrast;
+  const bisect = (f: (x: number) => number, lo: number, hi: number) => {
+    if (f(lo) >= 0) return lo;
+    if (f(hi) <= 0) return hi;
+    for (let i = 0; i < 40; i++) {
+      const mid = (lo + hi) / 2;
+      if (f(mid) < 0) lo = mid; else hi = mid;
+    }
+    return (lo + hi) / 2;
+  };
   const solve = (gap: number, share: number, strength: number, weight: number) =>
     ((gap * share) / (strength * Math.max(MIN_WEIGHT, weight))) * 100;
-  s.Highlights2012 = finish("Highlights2012", solve(gapHi, MAIN_SHARE, STRENGTH.highlights, RANGE.highlights(hi)));
-  s.Whites2012 = finish("Whites2012", solve(gapHi, 1 - MAIN_SHARE, STRENGTH.whites, RANGE.whites(hi)));
-  s.Shadows2012 = finish("Shadows2012", solve(gapLo, MAIN_SHARE, STRENGTH.shadows, RANGE.shadows(lo)));
-  s.Blacks2012 = finish("Blacks2012", solve(gapLo, 1 - MAIN_SHARE, STRENGTH.blacks, RANGE.blacks(lo)));
+  const cl = (k: keyof Sliders, v: number) => clamp(v, -CLAMPS[k], CLAMPS[k]);
+  const raw = zero();
+  for (let round = 0; round < 6; round++) {
+    // 1. Exposure: puts the shoot's p50 on the reference's. Contrast: matches the spread.
+    raw.Exposure2012 = bisect((e) => toneCurve(shoot.p50, { ...raw, Exposure2012: e }) - ref.p50, -CLAMPS.Exposure2012, CLAMPS.Exposure2012);
+    raw.Contrast2012 = bisect((c) => spread({ ...raw, Contrast2012: c }) - ref.contrast, -CLAMPS.Contrast2012, CLAMPS.Contrast2012);
+    // 2. The four range sliders close the gap left at p95 and p5 by Exposure and Contrast.
+    const ec = { ...zero(), Exposure2012: raw.Exposure2012, Contrast2012: raw.Contrast2012 };
+    const hi = toneCurve(shoot.p95, ec), lo = toneCurve(shoot.p5, ec);
+    const gapHi = ref.p95 - hi, gapLo = ref.p5 - lo;
+    raw.Highlights2012 = cl("Highlights2012", solve(gapHi, MAIN_SHARE, STRENGTH.highlights, RANGE.highlights(hi)));
+    raw.Whites2012 = cl("Whites2012", solve(gapHi, 1 - MAIN_SHARE, STRENGTH.whites, RANGE.whites(hi)));
+    raw.Shadows2012 = cl("Shadows2012", solve(gapLo, MAIN_SHARE, STRENGTH.shadows, RANGE.shadows(lo)));
+    raw.Blacks2012 = cl("Blacks2012", solve(gapLo, 1 - MAIN_SHARE, STRENGTH.blacks, RANGE.blacks(lo)));
+  }
+  s.Exposure2012 = finish("Exposure2012", raw.Exposure2012, 2);
+  s.Contrast2012 = finish("Contrast2012", raw.Contrast2012);
+  s.Highlights2012 = finish("Highlights2012", raw.Highlights2012);
+  s.Whites2012 = finish("Whites2012", raw.Whites2012);
+  s.Shadows2012 = finish("Shadows2012", raw.Shadows2012);
+  s.Blacks2012 = finish("Blacks2012", raw.Blacks2012);
 
   // 3. Vibrance and Saturation.
+  // The tone sliders already move colour strength (toneSatFactor), so only the rest is asked of these.
   if (shoot.saturation > 0.02 && ref.saturation > 0) {
-    const k = Math.sqrt(ref.saturation / shoot.saturation);
+    const toned = shoot.saturation * toneSatFactor(shoot, s);
+    const k = Math.sqrt(ref.saturation / toned);
     s.Saturation = finish("Saturation", (k - 1) * 100);
-    s.Vibrance = finish("Vibrance", ((k - 1) / Math.max(0.05, 1 - shoot.saturation)) * 100);
+    s.Vibrance = finish("Vibrance", ((k - 1) / (VIBRANCE_STRENGTH * Math.max(0.05, 1 - toned))) * 100);
   }
   return s;
 }
@@ -199,7 +331,7 @@ export function predict(shoot: Profile, s: Sliders) {
     p5: toneCurve(shoot.p5, s),
     p50: toneCurve(shoot.p50, s),
     p95: toneCurve(shoot.p95, s),
-    saturation: satCurve(shoot.saturation, s),
+    saturation: satCurve(shoot.saturation * toneSatFactor(shoot, s), s),
   };
 }
 
@@ -530,8 +662,9 @@ export function mapMix(ref: Profile, shoot: Profile, s: Sliders): MixAdjust | nu
   if (!idx.length) return out;
   const a = idx.map((i) => idx.map((j) => reach(sm, i, j)));
   const need = { hue: [] as number[], sat: [] as number[] };
+  const toned = (i: number) => sm.sat[i] * toneSatAt(BAND_CENTRE[BANDS[i]] + sm.hue[i], sm.sat[i], sm.lum[i], s);
   for (const i of idx) {
-    const sat = satCurve(sm.sat[i], s);
+    const sat = satCurve(clamp(toned(i), 0, 1), s);
     need.hue.push((rm.hue[i] - sm.hue[i]) / MIX_HUE_DEG);
     need.sat.push(sat > 0.01 ? rm.sat[i] / sat - 1 : 0);
   }
@@ -561,7 +694,8 @@ export function predictMix(shoot: Profile, s: Sliders, mix: MixAdjust) {
   const total = (i: number, k: keyof BandAdjust) =>
     BANDS.reduce((acc, b, j) => acc + reach(sm, i, j) * ((mix[b]?.[k] ?? 0) / 100), 0);
   return BANDS.map((_, i) => {
-    const base = satCurve(sm.sat[i], s);
+    const toned = sm.sat[i] * toneSatAt(BAND_CENTRE[BANDS[i]] + sm.hue[i], sm.sat[i], sm.lum[i], s);
+    const base = satCurve(clamp(toned, 0, 1), s);
     return {
       hue: sm.hue[i] + total(i, "hue") * MIX_HUE_DEG,
       sat: clamp(base * (1 + total(i, "sat")), 0, 1),

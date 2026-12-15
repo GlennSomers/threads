@@ -1,24 +1,21 @@
-import { gradeTint, hsvHue, mixAt, satCurve, tintToRgb, toneCurve } from "./sliders.ts";
+import { channelCurve, gradeTint, hsvHue, hsvToRgb, mixAt, satCurve, tintToRgb, toneCurve, toneRgb } from "./sliders.ts";
 import { luma } from "./measure.ts";
 import { BANDS, ZONES, type Grade, type MixAdjust, type Sliders } from "./types.ts";
 
-/** HSV to RGB, all 0..1 except hue in degrees. */
-function hsvToRgb(h: number, s: number, v: number): [number, number, number] {
-  const f = (n: number) => {
-    const k = (n + h / 60) % 6;
-    return v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
-  };
-  return [f(5), f(3), f(1)];
-}
-
 /**
  * Applies the sliders to RGBA bytes for the before/after preview, using the same model
- * as the mapping. An approximation: Lightroom's own engine will differ.
+ * as the mapping, fitted to Lightroom one slider at a time. Lightroom's own engine still differs.
  */
 export function adjust(src: Uint8ClampedArray, s: Sliders, grade?: Grade | null, mix?: MixAdjust | null) {
   const out = new Uint8ClampedArray(src.length);
   const lut = new Float32Array(1025);
-  for (let i = 0; i <= 1024; i++) lut[i] = toneCurve(i / 1024, s);
+  const part = new Float32Array(1025);
+  for (let i = 0; i <= 1024; i++) {
+    lut[i] = toneCurve(i / 1024, s);
+    part[i] = channelCurve(i / 1024, s);
+  }
+  const fullAt = (v: number) => lut[Math.round(Math.min(1, Math.max(0, v)) * 1024)];
+  const partAt = (v: number) => part[Math.round(Math.min(1, Math.max(0, v)) * 1024)];
   const doSat = s.Saturation !== 0 || s.Vibrance !== 0;
   const doMix = !!mix && BANDS.some((b) => mix[b] && (mix[b]!.hue || mix[b]!.sat || mix[b]!.lum));
   // Color Grading: the RGB change to add at each tone, worked out once per tone like the curve.
@@ -33,16 +30,9 @@ export function adjust(src: Uint8ClampedArray, s: Sliders, grade?: Grade | null,
 
   for (let i = 0; i < src.length; i += 4) {
     let r = src[i] / 255, g = src[i + 1] / 255, b = src[i + 2] / 255;
-    // Tone: move the pixel's luminance along the curve and scale R, G and B together,
-    // which keeps its hue and saturation.
-    const y = luma(r, g, b);
-    const y2 = lut[Math.round(y * 1024)];
-    if (y > 1e-4) {
-      const k = y2 / y;
-      r = Math.min(1, r * k); g = Math.min(1, g * k); b = Math.min(1, b * k);
-    } else {
-      r = g = b = y2;
-    }
+    // Tone: as Lightroom, Exposure, Contrast, Whites and Blacks run on each channel (which
+    // changes colour strength) and Highlights and Shadows move R, G and B together (toneRgb).
+    [r, g, b] = toneRgb(r, g, b, partAt, fullAt);
     // Colour: move each channel toward or away from the pixel's luminance. Luminance stays
     // put, so colour changes don't move the tones. The factor is solved so the pixel's HSV
     // saturation lands exactly on satCurve(), then capped so no channel leaves 0..1.
