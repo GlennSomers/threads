@@ -5,7 +5,7 @@ import { mixRows } from "../lib/preset/explain.ts";
 import { averageProfiles, measure, profileVersion } from "../lib/preset/measure.ts";
 import { findOutliers, outlierText } from "../lib/preset/outliers.ts";
 import {
-  bandWeights, castAt, mapGrade, mapMix, mapSliders, MIX_CLAMP, predictCast, predictMix, ZONE_CENTRE, zeroGrade, zeroMix,
+  bandWeights, castAt, mapGrade, mixSatGain, mapMix, mapSliders, MIX_CLAMP, predictCast, predictMix, ZONE_CENTRE, zeroGrade, zeroMix,
 } from "../lib/preset/sliders.ts";
 import { BANDS, mixCrs, ZONES, type Band, type MixAdjust, type Profile, type Sliders } from "../lib/preset/types.ts";
 import { buildXmp, mixOffKey, presetValues } from "../lib/xmp/index.ts";
@@ -47,10 +47,11 @@ test("mix: a change in the tone sliders alone needs no mixer", () => {
   const mix = mapMix(after, before, mapSliders(after, before))!;
   // The tone sliders change colour strength as Lightroom's do (toneSatAt), and the solve can land
   // on a different mix of them that gives the same tones, so a colour may be left a few points off.
+  // A lift needs a bigger slider than a cut (MIX_UP), so the check is on the change it makes.
   for (const b of BANDS) {
     if (!mix[b]) continue;
     assert.equal(mix[b]!.hue, 0, `${b} hue`);
-    assert.ok(Math.abs(mix[b]!.sat) <= 10, `${b} sat ${mix[b]!.sat}`);
+    assert.ok(Math.abs(mixSatGain(mix[b]!.sat, 0.4)) <= 10, `${b} sat ${mix[b]!.sat}`);
     assert.equal(mix[b]!.lum, 0, `${b} lum`);
   }
 });

@@ -589,6 +589,25 @@ export const MIN_MIX_COVER = 0.01;
  * colours (a fridge's warm white, saturation 0.04 to 0.2) as much as strong ones.
  */
 const MIX_FULL_SAT = 0.04;
+
+/**
+ * Saturation sliders are weaker going up than down. In Lightroom Yellow -40 took the range to
+ * about x0.6, but Red +40 only lifted faint reds (s 0.15) to x1.2 and strong ones (s 0.7) to
+ * x1.1. A positive slider's share of its value is MIX_UP.base - MIX_UP.perSat x saturation.
+ */
+export const MIX_UP = { base: 0.55, perSat: 0.4 };
+export const mixSatGain = (slider: number, sat: number) => (slider > 0 ? slider * Math.max(0, MIX_UP.base - MIX_UP.perSat * sat) : slider);
+
+/**
+ * Lightroom's Red range is much narrower than the gap to its neighbours: Red +40 changed HSV hues
+ * 348 to 2 fully, half at 5, and nothing at 340 or from 12 on (oranges and pinks were left alone).
+ */
+export const RED_REACH = { centre: 356, full: 5, none: 13 };
+const redWindow = (hue: number) => {
+  const d = Math.abs(((hue - RED_REACH.centre + 540) % 360) - 180);
+  return 1 - smoothstep(RED_REACH.full, RED_REACH.none, d);
+};
+
 export function mixAt(hue: number, sat: number, mix: MixAdjust) {
   const fade = smoothstep(0, MIX_FULL_SAT, sat);
   let dh = 0, k = 0, dl = 0;
@@ -596,7 +615,7 @@ export function mixAt(hue: number, sat: number, mix: MixAdjust) {
     const a = mix[BANDS[band]];
     if (!a) continue;
     dh += weight * (a.hue / 100) * MIX_HUE_DEG;
-    k += weight * (a.sat / 100);
+    k += weight * (BANDS[band] === "Red" ? redWindow(hue) : 1) * (mixSatGain(a.sat, sat) / 100);
     dl += weight * (a.lum / 100) * MIX_LUM_STRENGTH;
   }
   return { dh: dh * fade, k: 1 + k * fade, dl: dl * sat };
@@ -624,7 +643,7 @@ export function mixTint(shoot: Profile, mix: MixAdjust): Tint {
     if (!a || !cover) return;
     const h = BAND_CENTRE[b] + shoot.mix!.hue[i], sat = shoot.mix!.sat[i], lum = shoot.mix!.lum[i];
     const before = tintOf(h, sat, lum);
-    const after = tintOf(h + (a.hue / 100) * MIX_HUE_DEG, clamp(sat * (1 + a.sat / 100), 0, 1), lum);
+    const after = tintOf(h + (a.hue / 100) * MIX_HUE_DEG, clamp(sat * (1 + mixSatGain(a.sat, sat) / 100), 0, 1), lum);
     x += cover * (after.x - before.x);
     y += cover * (after.y - before.y);
   });
@@ -692,7 +711,9 @@ export function mapMix(ref: Profile, shoot: Profile, s: Sliders): MixAdjust | nu
   const fit = (b: number[]) => solve(ata, at.map((row) => row.reduce((acc, v, k) => acc + v * b[k], 0)));
   const hue = fit(need.hue), sat = fit(need.sat);
   idx.forEach((i, k) => {
-    out[BANDS[i]] = { hue: finishMix("hue", hue[k] * 100), sat: finishMix("sat", sat[k] * 100), lum: 0 };
+    // A lift needs a bigger slider than a cut (MIX_UP).
+    const up = sat[k] > 0 ? Math.max(0.05, MIX_UP.base - MIX_UP.perSat * clamp(toned(i), 0, 1)) : 1;
+    out[BANDS[i]] = { hue: finishMix("hue", hue[k] * 100), sat: finishMix("sat", (sat[k] / up) * 100), lum: 0 };
   });
   return out;
 }
@@ -706,15 +727,15 @@ export const zeroMix = (): MixAdjust => Object.fromEntries(BANDS.map((b) => [b, 
 export function predictMix(shoot: Profile, s: Sliders, mix: MixAdjust) {
   if (!shoot.mix) return undefined;
   const sm = shoot.mix;
-  const total = (i: number, k: keyof BandAdjust) =>
-    BANDS.reduce((acc, b, j) => acc + reach(sm, i, j) * ((mix[b]?.[k] ?? 0) / 100), 0);
   return BANDS.map((_, i) => {
     const toned = sm.sat[i] * toneSatAt(BAND_CENTRE[BANDS[i]] + sm.hue[i], sm.sat[i], sm.lum[i], s);
     const base = satCurve(clamp(toned, 0, 1), s);
+    const value = (b: Band, k: keyof BandAdjust) => (k === "sat" ? mixSatGain(mix[b]?.sat ?? 0, base) : (mix[b]?.[k] ?? 0));
+    const total = (k: keyof BandAdjust) => BANDS.reduce((acc, b, j) => acc + reach(sm, i, j) * (value(b, k) / 100), 0);
     return {
-      hue: sm.hue[i] + total(i, "hue") * MIX_HUE_DEG,
-      sat: clamp(base * (1 + total(i, "sat")), 0, 1),
-      lum: toneCurve(sm.lum[i], s) + total(i, "lum") * MIX_LUM_STRENGTH * Math.max(0.2, base),
+      hue: sm.hue[i] + total("hue") * MIX_HUE_DEG,
+      sat: clamp(base * (1 + total("sat")), 0, 1),
+      lum: toneCurve(sm.lum[i], s) + total("lum") * MIX_LUM_STRENGTH * Math.max(0.2, base),
     };
   });
 }
