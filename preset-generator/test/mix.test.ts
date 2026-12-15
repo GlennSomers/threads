@@ -33,7 +33,7 @@ test("mix: pure red sits wholly in Red, greys in no range", () => {
 });
 
 test("mix: a hue between two ranges counts toward both, adding to 1", () => {
-  const w = bandWeights(45);
+  const w = bandWeights(40); // halfway between Orange (30) and Yellow (50)
   assert.deepEqual(w.map((x) => [BANDS[x.band], x.weight]), [["Orange", 0.5], ["Yellow", 0.5]]);
   for (let h = 0; h < 360; h += 7) assert.ok(Math.abs(bandWeights(h).reduce((a, x) => a + x.weight, 0) - 1) < 1e-9, `hue ${h}`);
   assert.deepEqual(bandWeights(350).map((x) => BANDS[x.band]), ["Magenta", "Red"]);

@@ -20,8 +20,10 @@ export type Profile = {
  */
 export const BANDS = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"] as const;
 export type Band = (typeof BANDS)[number];
+// Yellow is at 50, not 60: in Lightroom, Yellow -40 muted HSV hues 40 to 60 the most and reached
+// down to 20, and did less past 60 than a range centred there would.
 export const BAND_CENTRE: Record<Band, number> = {
-  Red: 0, Orange: 30, Yellow: 60, Green: 120, Aqua: 180, Blue: 240, Purple: 270, Magenta: 300,
+  Red: 0, Orange: 30, Yellow: 50, Green: 120, Aqua: 180, Blue: 240, Purple: 270, Magenta: 300,
 };
 
 /**

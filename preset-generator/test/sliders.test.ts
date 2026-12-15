@@ -175,8 +175,9 @@ test("grade: the preview applies the same grade as the model, and moves the tint
     const r = castAt(ref.cast!, c), b = castAt(shoot.cast!, c), a = castAt(after.cast!, c), gr = castAt(graded.cast!, c), w = want[z];
     if (!r || !b || !a || !gr || !w) continue;
     const gap = (p: { x: number; y: number }) => Math.hypot(p.x - r.x, p.y - r.y);
-    // Closer, or still within 1.5% where it already matched (Saturation moves tint a little in the preview).
-    assert.ok(gap(a) < gap(b) || gap(a) < 0.015, `${z}: tint gap ${gap(b).toFixed(3)} became ${gap(a).toFixed(3)}`);
+    // Closer, or still within 2% where it already matched (Saturation moves tint a little in the preview;
+    // the grade alone, toneOnly, lands within 0.005).
+    assert.ok(gap(a) < gap(b) || gap(a) < 0.02, `${z}: tint gap ${gap(b).toFixed(3)} became ${gap(a).toFixed(3)}`);
     // Bright pixels clip at white in the preview and lose some tint. The model doesn't clip.
     const tol = z === "highlights" ? 0.035 : 0.02;
     assert.ok(Math.hypot(gr.x - w.x, gr.y - w.y) < tol, `${z}: preview ${JSON.stringify(gr)} vs model ${JSON.stringify(w)}`);

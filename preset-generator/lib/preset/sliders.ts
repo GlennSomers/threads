@@ -235,12 +235,20 @@ const TINT_TO_RGB = (() => {
 export const tintToRgb = (x: number, y: number) =>
   [0, 1, 2].map((i) => TINT_TO_RGB.fromX[i] * x + TINT_TO_RGB.fromY[i] * y) as [number, number, number];
 
-/** How much each wheel covers a tone. They overlap, as Lightroom's do with Blending at its default 50. */
+/**
+ * How much each wheel covers a tone. They overlap, as Lightroom's do with Blending at its default 50.
+ * Fitted to Lightroom with one wheel at a time on a phone photo: the midtones wheel peaks at 0.5
+ * and is half gone by 0.25 and 0.75; the highlights wheel already shows at 0.3 and is a third of
+ * the way at 0.5. The shadows wheel is taken to mirror the highlights wheel.
+ */
 export const ZONE_WEIGHT: Record<Zone, (v: number) => number> = {
-  shadows: (v) => 1 - smoothstep(0.1, 0.55, v),
+  shadows: (v) => 1 - smoothstep(0.1, 0.75, v),
   midtones: (v) => bell(v, 0.5, 0.22),
-  highlights: (v) => smoothstep(0.45, 0.9, v),
+  highlights: (v) => smoothstep(0.25, 0.9, v),
 };
+/** Lightroom tints near-white much less (at 0.97 about a third as much): the tint fades out from WHITE_GUARD to 1. */
+const WHITE_GUARD = 0.88;
+const whiteGuard = (v: number) => 1 - 0.75 * smoothstep(WHITE_GUARD, 1, v);
 /** The tone each wheel is solved at, and where the numbers table reads each zone's tint. */
 export const ZONE_CENTRE: Record<Zone, number> = { shadows: 0.15, midtones: 0.5, highlights: 0.85 };
 
@@ -271,11 +279,12 @@ export function invertTone(v: number, s: Sliders) {
 
 /**
  * At saturation 100, a grey fully inside a wheel's zone takes on a tint of GRADE_STRENGTH.
- * 0.4 is fitted to one real Lightroom result (a phone photo with a measured preset applied):
- * Lightroom's wheels moved the tint about twice as far as the first guess of 0.2.
- * Lightroom's engine still differs, so this is a stand-in, not a match.
+ * 0.26 is fitted to Lightroom with one wheel at a time (midtones, then highlights, each at
+ * saturation 50) on a phone photo: both moved the tint 0.12 at their peak. An earlier fit of 0.4
+ * came from a full preset, where other sliders were moving the colour too.
+ * Only one saturation was tested, so smaller saturations are assumed to scale down evenly.
  */
-export const GRADE_STRENGTH = 0.4;
+export const GRADE_STRENGTH = 0.26;
 /** Saturation never goes above this. Past it a grade turns garish, and the model is least sure. */
 export const GRADE_MAX_SAT = 50;
 /** Below this the tint is measuring noise or scene, so the wheel is left at 0. */
@@ -288,7 +297,7 @@ export function gradeTint(v: number, g: Grade): Tint {
   let x = 0, y = 0;
   for (const z of ZONES) {
     if (!g[z].sat) continue;
-    const a = (g[z].hue * Math.PI) / 180, amt = ZONE_WEIGHT[z](v) * (g[z].sat / 100) * GRADE_STRENGTH;
+    const a = (g[z].hue * Math.PI) / 180, amt = ZONE_WEIGHT[z](v) * whiteGuard(v) * (g[z].sat / 100) * GRADE_STRENGTH;
     x += amt * Math.cos(a);
     y += amt * Math.sin(a);
   }
@@ -429,9 +438,10 @@ export const MIN_MIX_COVER = 0.01;
 /**
  * The mixer's change to one pixel, given its HSV hue and saturation:
  * hue turn in degrees, saturation factor, and luminance change (before clipping).
- * Near-grey pixels are barely touched: the change fades in up to MIX_FULL_SAT.
+ * Only true greys are spared: the change fades in up to MIX_FULL_SAT. Lightroom muted faint
+ * colours (a fridge's warm white, saturation 0.04 to 0.2) as much as strong ones.
  */
-const MIX_FULL_SAT = 0.15;
+const MIX_FULL_SAT = 0.04;
 export function mixAt(hue: number, sat: number, mix: MixAdjust) {
   const fade = smoothstep(0, MIX_FULL_SAT, sat);
   let dh = 0, k = 0, dl = 0;
