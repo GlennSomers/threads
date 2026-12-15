@@ -581,6 +581,13 @@ export const MIX_DEAD_ZONE = 5;
 const MIX_RIDGE = 0.02;
 /** A range must cover this much of both the reference and the shoot to be matched (cover: share of pixels x saturation). */
 export const MIN_MIX_COVER = 0.01;
+/**
+ * Below this cover (in the reference or the shoot) a range's sliders are scaled down, to 0 at
+ * MIN_MIX_COVER. A range that is a sliver of the photo says little about the look, but its slider
+ * reaches every faint colour nearby: on Glenn's photos, yellow was 1.4% of the references and a
+ * full Yellow -40 drained the brick and skin next to it in Lightroom.
+ */
+export const FULL_MIX_COVER = 0.04;
 
 /**
  * The mixer's change to one pixel, given its HSV hue and saturation:
@@ -713,7 +720,8 @@ export function mapMix(ref: Profile, shoot: Profile, s: Sliders): MixAdjust | nu
   idx.forEach((i, k) => {
     // A lift needs a bigger slider than a cut (MIX_UP).
     const up = sat[k] > 0 ? Math.max(0.05, MIX_UP.base - MIX_UP.perSat * clamp(toned(i), 0, 1)) : 1;
-    out[BANDS[i]] = { hue: finishMix("hue", hue[k] * 100), sat: finishMix("sat", (sat[k] / up) * 100), lum: 0 };
+    const trust = smoothstep(MIN_MIX_COVER, FULL_MIX_COVER, Math.min(rm.cover[i], sm.cover[i]));
+    out[BANDS[i]] = { hue: finishMix("hue", hue[k] * trust * 100), sat: finishMix("sat", (sat[k] / up) * trust * 100), lum: 0 };
   });
   return out;
 }
