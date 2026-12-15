@@ -229,14 +229,18 @@ export function toneSatFactor(shoot: Profile, s: Sliders) {
 // Mapping
 // ---------------------------------------------------------------------------
 
-// A range slider is only asked to move a tone if that tone sits at least partly in its
-// range. Below this weight the slider would need a huge value for a small move, so the
-// weight is floored here and the clamp caps the rest.
-const MIN_WEIGHT = 0.2;
-
-// The p95 gap is split between Highlights (2/3) and Whites (1/3), and the p5 gap between
-// Shadows (2/3) and Blacks (1/3). Lightroom users reach for Highlights and Shadows first.
-const MAIN_SHARE = 2 / 3;
+// The tone sliders overlap: Contrast moves p5 and p95, and Highlights, Whites, Shadows and Blacks
+// can undo it. Solved one at a time they fought: Contrast +50 cancelled by the four range
+// sliders, for a shoot that needed almost nothing. So the six are solved together, as the
+// smallest set of moves that lands p5, p50, p95 and the spread on the reference.
+// TONE_COST is what each slider costs in that solve, per 100 units (Exposure per 2 stops).
+// It is in luminance units: a move of 100 costs as much as missing a tone by TONE_COST.
+// Whites and Blacks cost more than Highlights and Shadows: Lightroom users reach for those first.
+const TONE_COST = 0.02;
+const TONE_KEYS = ["Exposure2012", "Contrast2012", "Highlights2012", "Shadows2012", "Whites2012", "Blacks2012"] as const;
+const TONE_UNIT: Record<(typeof TONE_KEYS)[number], number> = {
+  Exposure2012: 2, Contrast2012: 100, Highlights2012: 100, Shadows2012: 100, Whites2012: 70, Blacks2012: 70,
+};
 
 const finish = (key: keyof Sliders, v: number, digits = 0) => {
   const c = clamp(v, -CLAMPS[key], CLAMPS[key]);
@@ -253,13 +257,12 @@ const zero = (): Sliders => ({
 /**
  * Works out the eight sliders from the reference and the averaged shoot.
  *
- * 1 and 2 are solved together in six rounds, as each moves the other's tones.
- * 1. Exposure and Contrast:
- *    - Exposure: the value that puts the shoot's p50 on the reference's p50, with this Contrast.
- *    - Contrast: the value that makes the shoot's spread match the reference's. The spread
- *      grows with the curve's slope between the shoot's p5 and p95.
- * 2. Highlights and Whites close the gap Exposure and Contrast leave at p95. Shadows and Blacks close it at p5.
- *    Each slider = (its share of the gap) / (its strength * its weight at that tone) * 100.
+ * 1 and 2. The six tone sliders are solved together, as one small least-squares problem:
+ *    land the shoot's p5, p50 and p95 on the reference's and match its spread (the spread grows
+ *    with the curve's slope between the shoot's p5 and p95), while each slider costs TONE_COST
+ *    per 100 units. So a shoot that already matches keeps every slider near 0, and a gap goes
+ *    to the slider that closes it most directly (Exposure for p50, Highlights and Whites at p95,
+ *    Shadows and Blacks at p5, Contrast for the spread) instead of two sliders cancelling out.
  * 3. Vibrance and Saturation each take half the change in mean saturation (in ratio terms):
  *    k = sqrt(reference / shoot), Saturation = (k - 1) * 100,
  *    Vibrance = (k - 1) / (VIBRANCE_STRENGTH * (1 - shoot saturation)) * 100.
@@ -270,38 +273,40 @@ const zero = (): Sliders => ({
 export function mapSliders(ref: Profile, shoot: Profile): Sliders {
   const s = zero();
 
-  // 1 and 2 are solved in turns: the range sliders reach into the midtones (as Lightroom's do),
-  // so they move p50 and the spread, and Exposure and Contrast move p5 and p95.
-  // Exposure and Contrast are measured curves, not formulas, so each is solved by bisection
-  // (both only rise with their slider) with the range sliders as they stand.
+  // 1 and 2: the six tone sliders, solved together (see TONE_COST) by damped Gauss-Newton.
   const width = shoot.p95 - shoot.p5;
   const spread = (t: Sliders) =>
     width > 0.01 ? (shoot.contrast * (toneCurve(shoot.p95, t) - toneCurve(shoot.p5, t))) / width : shoot.contrast;
-  const bisect = (f: (x: number) => number, lo: number, hi: number) => {
-    if (f(lo) >= 0) return lo;
-    if (f(hi) <= 0) return hi;
-    for (let i = 0; i < 40; i++) {
-      const mid = (lo + hi) / 2;
-      if (f(mid) < 0) lo = mid; else hi = mid;
-    }
-    return (lo + hi) / 2;
-  };
-  const solve = (gap: number, share: number, strength: number, weight: number) =>
-    ((gap * share) / (strength * Math.max(MIN_WEIGHT, weight))) * 100;
-  const cl = (k: keyof Sliders, v: number) => clamp(v, -CLAMPS[k], CLAMPS[k]);
+  const residuals = (t: Sliders) => [
+    toneCurve(shoot.p5, t) - ref.p5,
+    toneCurve(shoot.p50, t) - ref.p50,
+    toneCurve(shoot.p95, t) - ref.p95,
+    spread(t) - ref.contrast,
+    ...TONE_KEYS.map((k) => (TONE_COST * t[k]) / TONE_UNIT[k]),
+  ];
+  const cost = (t: Sliders) => residuals(t).reduce((a, r) => a + r * r, 0);
   const raw = zero();
-  for (let round = 0; round < 6; round++) {
-    // 1. Exposure: puts the shoot's p50 on the reference's. Contrast: matches the spread.
-    raw.Exposure2012 = bisect((e) => toneCurve(shoot.p50, { ...raw, Exposure2012: e }) - ref.p50, -CLAMPS.Exposure2012, CLAMPS.Exposure2012);
-    raw.Contrast2012 = bisect((c) => spread({ ...raw, Contrast2012: c }) - ref.contrast, -CLAMPS.Contrast2012, CLAMPS.Contrast2012);
-    // 2. The four range sliders close the gap left at p95 and p5 by Exposure and Contrast.
-    const ec = { ...zero(), Exposure2012: raw.Exposure2012, Contrast2012: raw.Contrast2012 };
-    const hi = toneCurve(shoot.p95, ec), lo = toneCurve(shoot.p5, ec);
-    const gapHi = ref.p95 - hi, gapLo = ref.p5 - lo;
-    raw.Highlights2012 = cl("Highlights2012", solve(gapHi, MAIN_SHARE, STRENGTH.highlights, RANGE.highlights(hi)));
-    raw.Whites2012 = cl("Whites2012", solve(gapHi, 1 - MAIN_SHARE, STRENGTH.whites, RANGE.whites(hi)));
-    raw.Shadows2012 = cl("Shadows2012", solve(gapLo, MAIN_SHARE, STRENGTH.shadows, RANGE.shadows(lo)));
-    raw.Blacks2012 = cl("Blacks2012", solve(gapLo, 1 - MAIN_SHARE, STRENGTH.blacks, RANGE.blacks(lo)));
+  let damping = 1e-3;
+  for (let iter = 0; iter < 60; iter++) {
+    const r0 = residuals(raw);
+    const jac = TONE_KEYS.map((k) => {
+      const h = TONE_UNIT[k] * 1e-3;
+      const r1 = residuals({ ...raw, [k]: raw[k] + h });
+      return r1.map((v, i) => (v - r0[i]) / h);
+    });
+    const n = TONE_KEYS.length;
+    const jtj = jac.map((ci) => jac.map((cj) => ci.reduce((a, v, i) => a + v * cj[i], 0)));
+    const jtr = jac.map((ci) => ci.reduce((a, v, i) => a + v * r0[i], 0));
+    const before = cost(raw);
+    let moved = false;
+    for (let tries = 0; tries < 8 && !moved; tries++) {
+      const step = solve(jtj.map((row, i) => row.map((v, j) => v + (i === j ? damping * jtj[i][i] + 1e-12 : 0))), jtr.map((v) => -v));
+      const next = { ...raw };
+      for (let i = 0; i < n; i++) next[TONE_KEYS[i]] = clamp(raw[TONE_KEYS[i]] + step[i], -CLAMPS[TONE_KEYS[i]], CLAMPS[TONE_KEYS[i]]);
+      if (cost(next) < before) { Object.assign(raw, next); damping = Math.max(1e-6, damping / 3); moved = true; }
+      else damping *= 4;
+    }
+    if (!moved || before - cost(raw) < 1e-12) break;
   }
   s.Exposure2012 = finish("Exposure2012", raw.Exposure2012, 2);
   s.Contrast2012 = finish("Contrast2012", raw.Contrast2012);

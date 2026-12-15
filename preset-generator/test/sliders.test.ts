@@ -224,3 +224,14 @@ test("a white frame or black bars around a photo are not measured", () => {
     for (const k of ["p5", "p50", "p95", "contrast", "saturation"] as const) assert.ok(Math.abs(p[k] - plain[k]) < 0.002, `${colour} frame: ${k} ${p[k]} vs ${plain[k]}`);
   }
 });
+
+test("a shoot whose tones already match gets no tone sliders fighting each other", () => {
+  // Glenn's 3 references and 4 selects (Dec 2026): almost the same tones. The old step-by-step
+  // solve set Contrast +50 and cancelled it with Highlights -30, Whites -25, Shadows +16, Blacks +11.
+  const ref: Profile = { p5: 0.0471, p50: 0.3798, p95: 0.8351, contrast: 0.2593, saturation: 0.411 };
+  const shoot: Profile = { p5: 0.0482, p50: 0.3902, p95: 0.8451, contrast: 0.2557, saturation: 0.376 };
+  const s = mapSliders(ref, shoot);
+  for (const k of ["Contrast2012", "Highlights2012", "Shadows2012", "Whites2012", "Blacks2012"] as const)
+    assert.ok(Math.abs(s[k]) <= 5, `${k} ${s[k]}`);
+  assert.ok(Math.abs(s.Exposure2012) <= 0.15, `Exposure ${s.Exposure2012}`);
+});
